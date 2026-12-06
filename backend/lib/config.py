@@ -231,9 +231,17 @@ def hydrate_from_secrets_manager() -> None:
     import boto3
 
     log = logging.getLogger(__name__)
-    client = boto3.client("secretsmanager", region_name=settings.aws_region)
-    resp = client.get_secret_value(SecretId=settings.aws_secret_name)
-    payload = json.loads(resp["SecretString"])
+    import os
+
+    # Free-tier demo deployments skip Secrets Manager ($0.40/secret/month) and
+    # carry the same JSON in a Lambda environment variable instead, which Lambda
+    # encrypts at rest with an AWS-managed key at no charge.
+    if os.environ.get("SOLACE_SECRETS_SOURCE") == "env":
+        payload = json.loads(os.environ["SOLACE_API_KEYS_JSON"])
+    else:
+        client = boto3.client("secretsmanager", region_name=settings.aws_region)
+        resp = client.get_secret_value(SecretId=settings.aws_secret_name)
+        payload = json.loads(resp["SecretString"])
 
     # Required keys — always needed regardless of provider
     required_mapping = {

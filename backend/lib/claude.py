@@ -243,7 +243,9 @@ def _bedrock_invoke(model, max_tokens, system, messages, temperature, **kwargs) 
     # Bedrock (BAA) path too, not just the direct API.
     for k, v in kwargs.items():
         body[k] = v
-    bedrock_model = _BEDROCK_MODEL_MAP.get(model, model)
+    # CLAUDE_MODEL_OVERRIDE pins every call to one model (the free-tier demo uses
+    # Haiku to keep per-call cost to a fraction of a cent).
+    bedrock_model = os.environ.get("CLAUDE_MODEL_OVERRIDE") or _BEDROCK_MODEL_MAP.get(model, model)
     r = _bedrock_client().invoke_model(
         modelId=bedrock_model,
         body=json.dumps(body),

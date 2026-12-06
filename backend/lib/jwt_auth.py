@@ -78,6 +78,13 @@ def _auth_secret() -> dict:
             "JWT_ALGORITHM": "HS256",
             "DEMO_CLINICIANS": {},
         }
+    import os  # noqa: PLC0415
+
+    # Free-tier demo deployments: same JSON, from a Lambda environment variable
+    # (see lib/config.hydrate_from_secrets_manager).
+    if os.environ.get("SOLACE_SECRETS_SOURCE") == "env":
+        return json.loads(os.environ["SOLACE_CLINICIAN_AUTH_JSON"])
+
     import boto3  # noqa: PLC0415
 
     client = boto3.client("secretsmanager", region_name=settings.aws_region)
