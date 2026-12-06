@@ -24,6 +24,7 @@ from services import (
     differential,
     disposition,
     prebrief,
+    red_flags,
     scribe,
     transcription,
     triage,
@@ -189,14 +190,42 @@ async def create_intake(
     # override the engine's ESI, and we keep the engine's SHAP / flags / composites
     # for the dashboard either way.
     triage_result = triage.predict(transcript_text, photo_analysis, medical_info=info_dict)
-    if shortcut:
-        # Shortcut wins on the visible ESI; engine stays as the explainability layer.
+    esi_level = triage_result.esi_level
+    triage_recommendation_override = None
+    confidence_band = triage_result.confidence_band
+    if shortcut and (shortcut.esi_level < esi_level or (shortcut.esi_level >= 4 and esi_level >= 4)):
+        # A shortcut may RAISE urgency, or settle a paperwork request the model
+        # already calls non-urgent. It may never pull a serious complaint down
+        # ("I can't breathe and need an inhaler refill" used to come out ESI 5).
         esi_level = shortcut.esi_level
         triage_recommendation_override = shortcut.recommendation
         log.info("triage_rules shortcut applied: %s -> ESI %d", shortcut.reason, shortcut.esi_level)
-    else:
-        esi_level = triage_result.esi_level
-        triage_recommendation_override = None
+
+    # 5c. Multilingual red-flag floor (ported from the Solace CAC build). Can only
+    # raise urgency. Text these rules cannot read (another language or script)
+    # is never shown calmer than ESI 3, so a nurse reads it soon.
+    info = info_dict or {}
+    lang = (language or "en").split("-")[0].lower()
+    readable = _readable_offline(transcript_text, lang)
+    english = None if readable else _translate_to_english(transcript_text, lang)
+    flags = red_flags.assess(
+        transcript_text,
+        english=english,
+        age=info.get("age") if isinstance(info.get("age"), (int, float)) else None,
+        pregnant=bool(info.get("pregnant")),
+        on_blood_thinner=bool(info.get("blood_thinner_name")) or any(
+            "thinner" in str(m).lower() for m in (info.get("medications") or [])),
+    )
+    decision = red_flags.most_urgent(esi_level, flags)
+    if decision.raised and decision.rule is not None:
+        esi_level = decision.esi_level
+        triage_recommendation_override = decision.rule.recommendation
+        confidence_band = f"ESI {esi_level} (red-flag rule: {decision.rule.name or decision.rule.reason})"
+        log.info("red-flag floor raised ESI %d -> %d (%s)", decision.model_esi_level, esi_level, decision.rule.reason)
+    if esi_level > 3 and not readable and english is None:
+        esi_level = red_flags.NEEDS_READING.esi_level
+        triage_recommendation_override = red_flags.NEEDS_READING.recommendation
+        confidence_band = f"ESI 3 ({red_flags.NEEDS_READING.name})"
     esi_label = ESI_LABELS.get(esi_level, str(esi_level))
     patient_explanation = GENERIC_PATIENT_EXPLANATION.get(esi_level, "")
 
@@ -269,7 +298,7 @@ async def create_intake(
         "esi_level": esi_level,
         "esi_label": esi_label,
         "esi_confidence": float(triage_result.confidence),
-        "confidence_band": triage_result.confidence_band,
+        "confidence_band": confidence_band,
         "shap_values": json.dumps(triage_result.shap_values),
         "triage_source": triage_result.source,
         "clinical_flags": json.dumps(triage_result.clinical_flags),
@@ -308,7 +337,7 @@ async def create_intake(
         "patient_explanation": patient_explanation,
         "comfort_protocol": protocol,
         "audio_url": audio_url,
-        "confidence_band": triage_result.confidence_band,
+        "confidence_band": confidence_band,
         "language": language,
         "care_recommendation": care_routing.serialize(care_rec),
     }
@@ -349,4 +378,43 @@ def _parse_json_blob(raw: str | None) -> Any:
         return json.loads(raw)
     except json.JSONDecodeError:
         log.warning("Failed to parse JSON blob (len=%d, content redacted)", len(raw))
+        return None
+
+
+# --- Multilingual red-flag floor helpers (ported from the Solace CAC build) ---
+_TRANSLATE_SYSTEM = """Translate what a patient in an emergency room waiting area wrote into plain English.
+
+Rules:
+- Translate faithfully. Do not add, remove, soften, or explain anything.
+- Keep every number, age, time, body part, and medicine name exactly.
+- If the text is already English, return it unchanged.
+- Output only the English text. No notes, no quotes."""
+
+
+def _readable_offline(transcript: str, lang: str) -> bool:
+    """Can the English rules and the model read all of these words?"""
+    if red_flags.mostly_non_latin(transcript) or red_flags.foreign_latin(transcript):
+        return False
+    if red_flags.looks_english(transcript):
+        return True
+    return lang == "en"
+
+
+def _translate_to_english(transcript: str, lang: str) -> str | None:
+    """English translation for the red-flag rules, or None if AI is off or fails."""
+    from lib import claude  # noqa: PLC0415
+    from lib.config import settings  # noqa: PLC0415
+
+    if not (transcript or "").strip() or not claude.available():
+        return None
+    try:
+        resp = claude.messages_create(
+            model=settings.model_utility, max_tokens=500, system=_TRANSLATE_SYSTEM,
+            messages=[{"role": "user", "content": f"Language code: {lang}\n\n{transcript.strip()}"}],
+            purpose="intake_translate", temperature=0,
+        )
+        text = "".join(getattr(b, "text", "") for b in resp.content).strip()
+        return text or None
+    except Exception as e:  # noqa: BLE001 — a failed translation falls back to the ESI 3 floor
+        log.warning("intake translation failed (%s); using the ESI 3 floor", type(e).__name__)
         return None
