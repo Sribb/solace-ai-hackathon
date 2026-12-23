@@ -59,7 +59,8 @@ export default function PatientIntake() {
   const [insurance, setInsurance] = useState<InsuranceFields | null>(null);
   const [photo, setPhoto] = useState<File | null>(null);
   const [textFallback, setTextFallback] = useState("");
-  const [inputMode, setInputMode] = useState<"voice" | "type">("voice");
+  // The demo has no speech service, only what the visitor's browser can do.
+  const [inputMode, setInputMode] = useState<"voice" | "type">(publicDemo ? "type" : "voice");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
