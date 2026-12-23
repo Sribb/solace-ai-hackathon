@@ -964,6 +964,18 @@ def assess(transcript: str, *, age: int | float | None = None, pregnant: bool = 
     return out
 
 
+def form_context(info: dict | None) -> dict:
+    """The parts of the medical form the rules need, as keyword arguments for `assess`."""
+    info = info or {}
+    age = info.get("age")
+    return {
+        "age": age if isinstance(age, (int, float)) and not isinstance(age, bool) else None,
+        "pregnant": bool(info.get("pregnant")),
+        "on_blood_thinner": bool(info.get("blood_thinner_name")) or any(
+            "thinner" in str(m).lower() for m in (info.get("medications") or [])),
+    }
+
+
 def evaluate(transcript: str) -> ShortcutResult | None:
     """The most urgent rule for this text, or the paperwork rule, or None."""
     if not transcript:
@@ -1065,83 +1077,7 @@ def rule_name(reason: str | None) -> str:
     return _LEGACY_NAMES.get(reason, "")
 
 
-# ---------------------------------------------------------------------------
-# Bedside safety floor (vital signs)
-# ---------------------------------------------------------------------------
-# These checks come from the ESI Implementation Handbook's decision points and
-# can only RAISE acuity, never lower it.
-#   Decision point A (ESI 1): unresponsive, or GCS 8 or below.
-#   Decision point B (ESI 2): new confusion or lethargy, or severe pain (7+ of 10).
-#   Decision point D (ESI 2): "danger zone" vitals for adults and older children.
-# Systolic pressure under 90 is added as a sign of possible shock.
-VITAL_CHECKS: list[dict] = [
-    {"esi": 1, "check": "Unresponsive, or GCS 8 or below"},
-    {"esi": 2, "check": "New confusion, drowsiness, or agitation (GCS under 15)"},
-    {"esi": 2, "check": "Severe pain, 7 or more out of 10"},
-    {"esi": 2, "check": "Oxygen saturation under 92%"},
-    {"esi": 2, "check": "Systolic blood pressure under 90"},
-    {"esi": 2, "check": "Heart rate over 100 (age 8 and up)"},
-    {"esi": 2, "check": "Breathing rate over 20 per minute (age 8 and up)"},
-]
-
-
-def vitals_floor(vitals: dict, age: int | None = None) -> ShortcutResult | None:
-    """Return the most urgent vital-sign rule that fires, or None."""
-    v = {k: x for k, x in (vitals or {}).items() if x is not None}
-    mental = str(v.get("mental_status") or "").lower()
-    gcs = v.get("gcs_total")
-
-    if mental == "unresponsive" or (gcs is not None and gcs <= 8):
-        return ShortcutResult(
-            esi_level=1,
-            reason="floor.esi1.unresponsive",
-            recommendation="ESI 1: unresponsive or GCS 8 or below. Immediate airway and resuscitation.",
-            name="Unresponsive, or GCS 8 or below",
-        )
-
-    reasons: list[str] = []
-    if mental in {"confused", "drowsy", "agitated"} or (gcs is not None and gcs < 15):
-        reasons.append("altered mental status")
-    if (v.get("pain_score") or 0) >= 7:
-        reasons.append("severe pain")
-    if (v.get("spo2") or 100) < 92:
-        reasons.append("oxygen saturation under 92%")
-    if (v.get("systolic_bp") or 999) < 90:
-        reasons.append("systolic pressure under 90")
-    # Adult heart-rate and breathing thresholds do not apply to young children.
-    if age is None or age >= 8:
-        if (v.get("heart_rate") or 0) > 100:
-            reasons.append("heart rate over 100")
-        if (v.get("respiratory_rate") or 0) > 20:
-            reasons.append("respiratory rate over 20")
-
-    if not reasons:
-        return None
-    return ShortcutResult(
-        esi_level=2,
-        reason="floor.esi2.danger_zone_vitals",
-        recommendation="ESI 2: " + ", ".join(reasons) + ". Do not let this patient wait.",
-        name="Danger-zone vital signs",
-    )
-
-
-def apply_floor(model_esi: int, transcript: str, vitals: dict, age: int | None = None) -> tuple[int, list[str]]:
-    """Raise the model's ESI to the strictest matching rule. Never lowers it.
-
-    Returns the final ESI and the reason of every rule that fires at the final
-    level or more urgent, so a vital-sign reason is kept even when the complaint
-    already reached the same level.
-    """
-    fired = list(assess(transcript or "", age=age).matches)
-    vit = vitals_floor(vitals, age)
-    if vit is not None:
-        fired.append(vit)
-    esi = min([model_esi] + [r.esi_level for r in fired])
-    why: list[str] = []
-    for r in sorted(fired, key=lambda r: r.esi_level):
-        if r.esi_level <= esi and r.recommendation not in why:
-            why.append(r.recommendation)
-    return esi, why
+# The vital-sign half of the floor lives in services/bedside.py.
 
 
 def describe_rules() -> list[dict]:

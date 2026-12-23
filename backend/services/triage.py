@@ -157,7 +157,8 @@ def _build_payload(
     photo_analysis: dict[str, Any] | None,
     medical_info: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    age = int((medical_info or {}).get("age") or 35)
+    raw_age = (medical_info or {}).get("age")
+    age = 35 if raw_age in (None, "") else int(raw_age)  # 0 is a newborn, not a missing age
     sex_raw = (medical_info or {}).get("sex")
     sex = {"male": "Male", "female": "Female", "other": "Other"}.get(
         str(sex_raw).lower() if sex_raw else "", "Other"

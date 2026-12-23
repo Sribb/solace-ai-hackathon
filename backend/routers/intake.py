@@ -19,6 +19,7 @@ from lib import ai_log, blocklist, consent, content_guard, idempotency, quota, u
 CONSENT_VERSION_CURRENT = consent.CURRENT_VERSION
 from lib.fallbacks import ESI_LABELS, GENERIC_PATIENT_EXPLANATION
 from services import (
+    bedside,
     care_routing,
     comfort_protocol,
     differential,
@@ -204,18 +205,11 @@ async def create_intake(
     # 5c. Multilingual red-flag floor (ported from the Solace CAC build). Can only
     # raise urgency. Text these rules cannot read (another language or script)
     # is never shown calmer than ESI 3, so a nurse reads it soon.
-    info = info_dict or {}
     lang = (language or "en").split("-")[0].lower()
     readable = _readable_offline(transcript_text, lang)
     english = None if readable else _translate_to_english(transcript_text, lang)
-    flags = red_flags.assess(
-        transcript_text,
-        english=english,
-        age=info.get("age") if isinstance(info.get("age"), (int, float)) else None,
-        pregnant=bool(info.get("pregnant")),
-        on_blood_thinner=bool(info.get("blood_thinner_name")) or any(
-            "thinner" in str(m).lower() for m in (info.get("medications") or [])),
-    )
+    flags = red_flags.assess(transcript_text, english=english, **red_flags.form_context(info_dict))
+    floor_rules = list(flags.matches)
     decision = red_flags.most_urgent(esi_level, flags)
     if decision.raised and decision.rule is not None:
         esi_level = decision.esi_level
@@ -224,6 +218,7 @@ async def create_intake(
         log.info("red-flag floor raised ESI %d -> %d (%s)", decision.model_esi_level, esi_level, decision.rule.reason)
     if esi_level > 3 and not readable and english is None:
         esi_level = red_flags.NEEDS_READING.esi_level
+        floor_rules.append(red_flags.NEEDS_READING)
         triage_recommendation_override = red_flags.NEEDS_READING.recommendation
         confidence_band = f"ESI 3 ({red_flags.NEEDS_READING.name})"
     esi_label = ESI_LABELS.get(esi_level, str(esi_level))
@@ -305,6 +300,7 @@ async def create_intake(
         "composites": json.dumps(triage_result.composites),
         "triage_recommendation": triage_recommendation_override or triage_result.recommendation,
         "triage_shortcut_reason": shortcut.reason if shortcut else None,
+        "red_flag_floor": bedside.intake_floor_json(floor_rules),
         "probabilities": json.dumps(triage_result.probabilities),
         "clinician_prebrief": clinician_prebrief,
         "clinical_scribe_note": clinical_scribe_note,

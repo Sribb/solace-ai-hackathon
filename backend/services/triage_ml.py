@@ -330,7 +330,7 @@ def build_row(patient: dict, vitals: dict) -> dict:
     row = {
         "patient_id": patient.get("patient_id", "unknown"),
         "chief_complaint_raw": patient.get("transcript", ""),
-        "age": float(info.get("age") or 35),
+        "age": float(35 if info.get("age") in (None, "") else info["age"]),  # 0 is a newborn
         "sex": info.get("sex") or "unknown",
         "language": patient.get("language") or "en",
         "insurance_type": "unknown",
