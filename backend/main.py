@@ -53,6 +53,10 @@ async def lifespan(_: FastAPI):
     yield
 
 
+if settings.solace_mode == "hosted":
+    # Serverless hosts may skip lifespan, and every route needs this record.
+    storage.seed_demo_hospital()
+
 app = FastAPI(title="Solace API", version="0.1.0", lifespan=lifespan)
 
 # CORS — locked to known production origins. Local dev uses permissive localhost.
@@ -61,6 +65,7 @@ app = FastAPI(title="Solace API", version="0.1.0", lifespan=lifespan)
 import os as _os  # noqa: E402
 
 _PRODUCTION_ORIGINS = [
+    "https://solace-ai-demo.vercel.app",
     "https://solaceaidemo.vercel.app",
     "https://solace-page.vercel.app",
     # Amplify deployments (app + landing). Keep until the Vercel cutover is done.
@@ -96,7 +101,8 @@ app.add_middleware(
 
 @app.get("/health")
 def health() -> dict:
-    from lib import audit as _audit  # noqa: PLC0415
+    from db import shared_store  # noqa: PLC0415
+    from lib import audit as _audit, claude  # noqa: PLC0415
 
     lost = _audit.failure_count()
     return {
@@ -105,6 +111,8 @@ def health() -> dict:
         # than only to whoever reads the logs afterwards.
         "status": "ok" if lost == 0 else "degraded",
         "mode": settings.solace_mode,
+        "storage": shared_store.backend_name(),
+        "language_model": claude.available(),
         "triage": "trained_ensemble" if _triage_models_present() else "clinical_simulation",
         "audit_write_failures": lost,
     }

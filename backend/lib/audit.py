@@ -18,6 +18,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from db import shared_store
 from lib.config import settings
 
 log = logging.getLogger(__name__)
@@ -62,6 +63,12 @@ def _write_sync(item: dict[str, Any]) -> None:
     one warning in a stream nobody reads until afterwards.
     """
     global _write_failures
+
+    if settings.solace_mode == "hosted":
+        # No AWS account behind the public demo. The record is kept with the rest
+        # of the demo's data, for as long as that data is.
+        shared_store.put("audit", item["ts_id"], item)
+        return
 
     ddb_ok = False
     try:

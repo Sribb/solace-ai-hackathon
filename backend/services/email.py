@@ -29,6 +29,8 @@ def _active_provider() -> str:
     """Console always wins in local mode; otherwise honor the configured provider."""
     if settings.solace_mode == "local":
         return "console"
+    if settings.solace_mode == "hosted":
+        return "none"
     return settings.email_provider
 
 
@@ -40,6 +42,12 @@ def send_email(*, to: str, subject: str, html: str, text: str) -> dict:
     was persisted (it was) independently of whether the email left the building.
     """
     provider = _active_provider()
+
+    if provider == "none":
+        # The hosted demo has no mail service. Logging the message instead would
+        # put an address and a working sign-in link into the platform's logs.
+        log.info("email not sent: no mail service in hosted mode")
+        return {"provider": "none", "delivered": False}
 
     if provider == "console":
         log.info("[email:console] to=%s subject=%r\n%s", to, subject, text)

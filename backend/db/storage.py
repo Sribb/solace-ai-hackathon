@@ -1,4 +1,4 @@
-"""Storage layer. Local mode = in-memory dicts. AWS mode = DynamoDB.
+"""Storage layer. AWS mode = DynamoDB. Local and hosted modes = db/shared_store.py.
 
 Swap is a Settings flag. Callers never touch the underlying store directly.
 """
@@ -6,19 +6,17 @@ from __future__ import annotations
 
 import logging
 import time
+import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
+from db import shared_store
 from lib.config import settings
 
 log = logging.getLogger(__name__)
 
-# ---- In-memory stores (local mode) --------------------------------------------------
-_patients: dict[str, dict[str, Any]] = {}
-_hospitals: dict[str, dict[str, Any]] = {}
-_prescriptions: dict[str, list[dict[str, Any]]] = {}  # patient_id -> list
-_notes: dict[str, list[dict[str, Any]]] = {}  # patient_id -> list
+_HOSPITAL_TTL_SECONDS = 30 * 24 * 3600
 
 
 def _now_iso() -> str:
@@ -27,6 +25,17 @@ def _now_iso() -> str:
 
 def _default_ttl() -> int:
     return int(time.time()) + 24 * 3600  # 24h
+
+
+def _seconds_left(record: dict[str, Any]) -> int:
+    """How long a record may still be kept, from the `ttl` stamped on it."""
+    return max(60, int(record.get("ttl") or _default_ttl()) - int(time.time()))
+
+
+def _append_for_patient(kind: str, record: dict[str, Any], id_field: str) -> None:
+    key = str(record.get(id_field) or uuid.uuid4())
+    shared_store.put(kind, key, record, ttl=_seconds_left(record))
+    shared_store.add_to_group(kind, record["patient_id"], key)
 
 
 # ---- DynamoDB float/Decimal conversion ---------------------------------------------
@@ -73,14 +82,16 @@ def seed_demo_hospital() -> None:
 def get_hospital(hospital_id: str) -> dict[str, Any] | None:
     if settings.solace_mode == "aws":
         return _ddb_get_hospital(hospital_id)
-    return _hospitals.get(hospital_id)
+    return shared_store.get("hospital", hospital_id)
 
 
 def put_hospital(hospital: dict[str, Any]) -> None:
     if settings.solace_mode == "aws":
         _ddb_put_hospital(hospital)
         return
-    _hospitals[hospital["hospital_id"]] = hospital
+    shared_store.put(
+        "hospital", hospital["hospital_id"], hospital, ttl=_HOSPITAL_TTL_SECONDS
+    )
 
 
 def get_hospital_by_slug(slug: str) -> dict[str, Any] | None:
@@ -106,30 +117,48 @@ def put_patient(patient: dict[str, Any]) -> None:
     if settings.solace_mode == "aws":
         _ddb_put_patient(patient)
         return
-    _patients[patient["patient_id"]] = patient
+    shared_store.put("patient", patient["patient_id"], patient, ttl=_seconds_left(patient))
+    shared_store.add_to_group("patient", patient["hospital_id"], patient["patient_id"])
 
 
 def get_patient(patient_id: str) -> dict[str, Any] | None:
     if settings.solace_mode == "aws":
         return _ddb_get_patient(patient_id)
-    return _patients.get(patient_id)
+    return shared_store.get("patient", patient_id)
 
 
 def update_patient(patient_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
     if settings.solace_mode == "aws":
         return _ddb_update_patient(patient_id, updates)
-    existing = _patients.get(patient_id)
+    existing = shared_store.get("patient", patient_id)
     if not existing:
         return None
     existing.update(updates)
+    shared_store.put("patient", patient_id, existing, ttl=_seconds_left(existing))
     return existing
+
+
+def forget_patient(patient_id: str) -> None:
+    """Demo reset, outside AWS: drop a patient with their notes and prescriptions."""
+    clear_patient_work(patient_id, [])
+    shared_store.delete("patient", patient_id)
+
+
+def clear_patient_work(patient_id: str, fields: list[str]) -> None:
+    """Demo reset, outside AWS: keep the check-in, drop what staff added to it."""
+    shared_store.delete_group("prescription", patient_id)
+    shared_store.delete_group("note", patient_id)
+    patient = shared_store.get("patient", patient_id)
+    if patient and fields:
+        kept = {k: v for k, v in patient.items() if k not in fields}
+        shared_store.put("patient", patient_id, kept, ttl=_seconds_left(kept))
 
 
 def list_patients_for_hospital(hospital_id: str, status: str | None = None) -> list[dict[str, Any]]:
     if settings.solace_mode == "aws":
         rows = _ddb_query_patients_by_hospital(hospital_id)
     else:
-        rows = [p for p in _patients.values() if p.get("hospital_id") == hospital_id]
+        rows = shared_store.in_group("patient", hospital_id)
     if status and status != "all":
         rows = [p for p in rows if p.get("status") == status]
     rows.sort(key=lambda p: (int(p.get("esi_level", 5)), p.get("created_at", "")))
@@ -193,7 +222,7 @@ def add_prescription(record: dict[str, Any]) -> None:
     if settings.solace_mode == "aws":
         _boto_table(settings.dynamodb_table_prescriptions).put_item(Item=_to_ddb(record))
         return
-    _prescriptions.setdefault(record["patient_id"], []).append(record)
+    _append_for_patient("prescription", record, "prescription_id")
 
 
 def list_prescriptions(patient_id: str) -> list[dict[str, Any]]:
@@ -205,7 +234,7 @@ def list_prescriptions(patient_id: str) -> list[dict[str, Any]]:
         items = [_from_ddb(i) for i in resp.get("Items", [])]
         items.sort(key=lambda r: r.get("created_at", ""))
         return items
-    return list(_prescriptions.get(patient_id, []))
+    return shared_store.in_group("prescription", patient_id)
 
 
 # ---- Clinician note helpers ---------------------------------------------------------
@@ -214,7 +243,7 @@ def add_note(record: dict[str, Any]) -> None:
     if settings.solace_mode == "aws":
         _boto_table(settings.dynamodb_table_notes).put_item(Item=_to_ddb(record))
         return
-    _notes.setdefault(record["patient_id"], []).append(record)
+    _append_for_patient("note", record, "note_id")
 
 
 def list_notes(patient_id: str) -> list[dict[str, Any]]:
@@ -226,12 +255,10 @@ def list_notes(patient_id: str) -> list[dict[str, Any]]:
         items = [_from_ddb(i) for i in resp.get("Items", [])]
         items.sort(key=lambda r: r.get("created_at", ""))
         return items
-    return list(_notes.get(patient_id, []))
+    return shared_store.in_group("note", patient_id)
 
 
 # ---- Appointment helpers (voice agent) ----------------------------------------------
-_appointments: dict[str, dict[str, Any]] = {}  # confirmation_code -> record
-
 APPOINTMENTS_TABLE = "solace-appointments"
 
 
@@ -241,7 +268,11 @@ def add_appointment(record: dict[str, Any]) -> None:
     if settings.solace_mode == "aws":
         _boto_table(APPOINTMENTS_TABLE).put_item(Item=_to_ddb(record))
         return
-    _appointments[record["confirmation_code"]] = record
+    ttl = _seconds_left(record)
+    shared_store.put("appointment", record["confirmation_code"], record, ttl=ttl)
+    shared_store.add_to_group(
+        "appointment", record["hospital_id"], record["confirmation_code"], ttl=ttl
+    )
 
 
 def cancel_appointment(confirmation_code: str, *, hospital_id: str) -> bool:
@@ -269,10 +300,11 @@ def cancel_appointment(confirmation_code: str, *, hospital_id: str) -> bool:
         except Exception as e:  # noqa: BLE001
             log.warning("appointment cancel failed: %s", e)
             return False
-    rec = _appointments.get(confirmation_code)
+    rec = shared_store.get("appointment", confirmation_code)
     if not rec or rec.get("hospital_id") != hospital_id:
         return False
     rec["status"] = "cancelled"
+    shared_store.put("appointment", confirmation_code, rec, ttl=_seconds_left(rec))
     return True
 
 
@@ -290,15 +322,11 @@ def list_appointments(*, hospital_id: str) -> list[dict[str, Any]]:
         except Exception as e:  # noqa: BLE001
             log.warning("appointment list failed: %s", e)
             return []
-    rows = [r for r in _appointments.values() if r.get("hospital_id") == hospital_id]
+    rows = shared_store.in_group("appointment", hospital_id)
     rows.sort(key=lambda r: r.get("created_at", ""), reverse=True)
     return rows
 
 
 # ---- Test helpers -------------------------------------------------------------------
 def _reset_for_tests() -> None:
-    _patients.clear()
-    _hospitals.clear()
-    _prescriptions.clear()
-    _notes.clear()
-    _appointments.clear()
+    shared_store.reset()

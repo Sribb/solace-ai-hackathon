@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 
 from db import storage
 from lib.auth import audit, require_clinician
+from services import demo_patients
 
 log = logging.getLogger(__name__)
 
@@ -31,9 +32,7 @@ def _delete_ddb_patient(patient_id: str) -> None:
     from lib.config import settings  # noqa: PLC0415
 
     if settings.solace_mode != "aws":
-        storage._patients.pop(patient_id, None)
-        storage._prescriptions.pop(patient_id, None)
-        storage._notes.pop(patient_id, None)
+        storage.forget_patient(patient_id)
         return
 
     dynamo = boto3.resource("dynamodb", region_name=settings.aws_region)
@@ -60,12 +59,7 @@ def _clear_canonical_fields(patient_id: str) -> None:
     from lib.config import settings  # noqa: PLC0415
 
     if settings.solace_mode != "aws":
-        p = storage._patients.get(patient_id)
-        if p:
-            for f in REFINED_FIELDS:
-                p.pop(f, None)
-        storage._prescriptions.pop(patient_id, None)
-        storage._notes.pop(patient_id, None)
+        storage.clear_patient_work(patient_id, REFINED_FIELDS)
         return
 
     dynamo = boto3.resource("dynamodb", region_name=settings.aws_region)
@@ -95,6 +89,24 @@ def _clear_canonical_fields(patient_id: str) -> None:
             if sk_value is None:
                 continue
             nt.delete_item(Key={"patient_id": patient_id, sk_name: sk_value})
+
+
+@router.post("/admin/demo-samples")
+def refill_demo(
+    hospital_id: str = Path(...),
+    caller: dict = Depends(require_clinician),
+) -> dict[str, int]:
+    """Put the made-up patients back on the public demo's board.
+
+    Its records expire after a day, so without this most visitors would open an
+    empty board. The dashboard calls it once when it loads.
+    """
+    from lib.config import settings  # noqa: PLC0415
+
+    if settings.solace_mode != "hosted" or hospital_id != settings.demo_hospital_id:
+        raise HTTPException(status_code=403, detail="Sample patients exist only in the public demo.")
+    audit(caller, "admin.refill_demo")
+    return {"added": demo_patients.ensure()}
 
 
 @router.post("/admin/reset-demo")
@@ -132,6 +144,8 @@ def reset_demo(
         except Exception as e:  # noqa: BLE001
             log.exception("reset-demo: failed for patient %s: %s", pid[:8], e)
             failed.append(name or pid[:8])
+    if settings.solace_mode == "hosted":
+        demo_patients.ensure(refresh=True)
     log.info("reset-demo: deleted=%d cleared=%d failed=%d", len(deleted), len(cleared), len(failed))
     return {
         "success": True,

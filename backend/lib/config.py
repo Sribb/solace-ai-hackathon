@@ -20,7 +20,12 @@ class Settings(BaseSettings):
         protected_namespaces=(),
     )
 
-    solace_mode: Literal["local", "aws"] = "local"
+    #   local   a laptop. Records live in the process, tokens use a dev key.
+    #   hosted  the public demo on Vercel. No AWS account behind it: real signing
+    #           key from the environment, records in db/shared_store.py, and no
+    #           language model unless one is configured. Made-up patients only.
+    #   aws     production. DynamoDB, S3, Secrets Manager, Bedrock.
+    solace_mode: Literal["local", "aws", "hosted"] = "local"
 
     # AI providers — defaults use AWS services (Bedrock, Transcribe, Polly)
     # which are covered by the AWS BAA. Third-party keys are only needed
@@ -106,6 +111,9 @@ settings = _load()
 # Set by the Lambda runtime and by nothing else.
 _LAMBDA_ONLY_MARKERS = ("AWS_LAMBDA_FUNCTION_NAME", "AWS_LAMBDA_RUNTIME_API")
 
+# Vercel sets this in builds and in running functions, and nothing else does.
+_VERCEL_MARKER = "VERCEL"
+
 # Set by Lambda *and* by other AWS compute — CodeBuild among them. Lambda's value
 # is always prefixed "AWS_Lambda_" (e.g. "AWS_Lambda_python3.12"), so the value
 # discriminates where the bare presence of the name does not.
@@ -114,7 +122,7 @@ _LAMBDA_EXECUTION_ENV_PREFIX = "AWS_Lambda"
 
 
 def is_deployed() -> bool:
-    """True only inside the Lambda runtime.
+    """True only inside the Lambda runtime or a Vercel function.
 
     This used to treat the presence of AWS_EXECUTION_ENV as proof of Lambda. It
     is not: CodeBuild sets it too, so `assert_deployment_is_configured` fired
@@ -129,6 +137,8 @@ def is_deployed() -> bool:
     """
     import os  # noqa: PLC0415
 
+    if os.environ.get(_VERCEL_MARKER):
+        return True
     if any(os.environ.get(m) for m in _LAMBDA_ONLY_MARKERS):
         return True
     return str(os.environ.get(_EXECUTION_ENV, "")).startswith(_LAMBDA_EXECUTION_ENV_PREFIX)
@@ -148,12 +158,13 @@ def assert_deployment_is_configured(mode: str) -> None:
     absent, and no amount of documentation closes that. The Lambda runtime tells
     us what the environment variable did not.
     """
-    if mode != "aws" and is_deployed():
+    if mode not in ("aws", "hosted") and is_deployed():
         raise RuntimeError(
-            "Refusing to start: this process is running in AWS Lambda but "
+            "Refusing to start: this process is deployed (AWS Lambda or Vercel) but "
             f"SOLACE_MODE is {mode!r}. In that mode secrets are never hydrated "
             "and clinician JWTs are signed with the dev key committed to this "
-            "repo, so every token would be forgeable. Set SOLACE_MODE=aws."
+            "repo, so every token would be forgeable. Set SOLACE_MODE=aws, or "
+            "SOLACE_MODE=hosted for the demo without AWS."
         )
 
 
@@ -197,7 +208,7 @@ def assert_signing_key_present() -> None:
     therefore showed up as a 500 for the first clinician of the day rather than as
     a failure to deploy, which is the opposite of what SEC-001 asks for.
     """
-    if settings.solace_mode != "aws":
+    if settings.solace_mode == "local":
         return
     from lib import jwt_auth  # noqa: PLC0415
 
@@ -211,6 +222,11 @@ def assert_signing_key_present() -> None:
         raise RuntimeError(
             "Refusing to start: solace/clinician-auth has no JWT_SIGNING_KEY. "
             "Clinician tokens cannot be signed."
+        )
+    if settings.solace_mode == "hosted" and len(secret["JWT_SIGNING_KEY"]) < 32:
+        raise RuntimeError(
+            "Refusing to start: JWT_SIGNING_KEY is shorter than 32 characters, "
+            "which is short enough to guess."
         )
 
 

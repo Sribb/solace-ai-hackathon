@@ -19,6 +19,7 @@ import time
 
 from fastapi import HTTPException
 
+from db import shared_store
 from lib import audit as _audit
 from lib.config import settings
 
@@ -38,6 +39,9 @@ def _tbl(name: str):
 
 def is_blocked(identity: str) -> tuple[bool, str | None]:
     """Check if the identity is currently blocked. ConsistentRead to kill race windows."""
+    if settings.solace_mode != "aws":
+        block = shared_store.get("block", identity)
+        return (True, block.get("reason")) if block else (False, None)
     try:
         r = _tbl(BLOCK_TABLE).get_item(Key={"identity": identity}, ConsistentRead=True)
     except Exception as e:  # noqa: BLE001
@@ -75,6 +79,15 @@ def record_abuse(identity: str, reason: str) -> None:
     now = int(time.time())
     bucket_start = (now // ABUSE_WINDOW_SECONDS) * ABUSE_WINDOW_SECONDS
     key = f"{identity}#{bucket_start}"
+    if settings.solace_mode != "aws":
+        count = int(shared_store.get("abuse", key) or 0) + 1
+        shared_store.put("abuse", key, count, ttl=ABUSE_WINDOW_SECONDS + 300)
+        if count >= ABUSE_THRESHOLD:
+            shared_store.put(
+                "block", identity, {"reason": reason, "count": count}, ttl=BLOCK_SECONDS
+            )
+            log.warning("auto-blocked identity %s: %d abuse events (%s)", identity, count, reason)
+        return
     try:
         resp = _tbl("solace-quotas").update_item(
             Key={"bucket_key": key},

@@ -41,6 +41,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from db import shared_store
+from lib.config import settings
+
 __all__ = [
     "Entry",
     "LedgerUnavailable",
@@ -116,36 +119,22 @@ _MAX_SEQ_ATTEMPTS = 8
 
 
 def _use_dynamo() -> bool:
-    from lib.config import settings  # noqa: PLC0415
-
     return settings.solace_mode == "aws"
+
+
+def _use_shared_store() -> bool:
+    """Hosted mode: several instances, no DynamoDB. See db/shared_store.py."""
+    return settings.solace_mode == "hosted"
 
 
 def _table():
     import boto3  # noqa: PLC0415
 
-    from lib.config import settings  # noqa: PLC0415
-
     return boto3.resource("dynamodb", region_name=settings.aws_region).Table(LEDGER_TABLE)
 
 
-def _persist(entry: Entry) -> None:
-    """Write one entry durably, refusing to overwrite an existing sequence.
-
-    The ConditionExpression is the whole point. In memory, append-only is
-    enforced by not exposing an update function, which stops honest mistakes and
-    nothing else. Here the *database* rejects a write onto a sequence number
-    that already exists, so code that tries to rewrite history fails at the
-    storage layer rather than at the manners layer. Paired with an IAM policy
-    denying UpdateItem and DeleteItem on this table, it is an immutability claim
-    an auditor can check without reading our source.
-    """
-    if not _use_dynamo():
-        return  # in-memory chain is the store in local mode
-
-    from botocore.exceptions import ClientError  # noqa: PLC0415
-
-    item = {
+def _to_item(entry: Entry) -> dict[str, Any]:
+    return {
         "encounter_id": entry.encounter_id,
         "seq": entry.seq,
         "model": entry.model,
@@ -161,6 +150,33 @@ def _persist(entry: Entry) -> None:
         "prev_hash": entry.prev_hash,
         "entry_hash": entry.entry_hash,
     }
+
+
+def _persist(entry: Entry) -> None:
+    """Write one entry durably, refusing to overwrite an existing sequence.
+
+    The ConditionExpression is the whole point. In memory, append-only is
+    enforced by not exposing an update function, which stops honest mistakes and
+    nothing else. Here the *database* rejects a write onto a sequence number
+    that already exists, so code that tries to rewrite history fails at the
+    storage layer rather than at the manners layer. Paired with an IAM policy
+    denying UpdateItem and DeleteItem on this table, it is an immutability claim
+    an auditor can check without reading our source.
+    """
+    if _use_shared_store():
+        # Same refusal as the DynamoDB condition below without its guarantee: a
+        # cache cannot check and write in one step. Not an immutability claim.
+        key = f"{entry.encounter_id}#{entry.seq}"
+        if shared_store.get("ledger", key) is not None:
+            raise SequenceTaken(entry.seq)
+        shared_store.put("ledger", key, _to_item(entry))
+        return
+    if not _use_dynamo():
+        return  # in-memory chain is the store in local mode
+
+    from botocore.exceptions import ClientError  # noqa: PLC0415
+
+    item = _to_item(entry)
     try:
         _table().put_item(
             Item={k: v for k, v in item.items() if v is not None},
@@ -191,6 +207,11 @@ def _load_all(encounter_id: str) -> list[Entry]:
     same prefix, finds it internally consistent, and returns ok — so the record
     stops growing while continuing to report that it is intact.
     """
+    if _use_shared_store():
+        found: list[Entry] = []
+        while (item := shared_store.get("ledger", f"{encounter_id}#{len(found) + 1}")) is not None:
+            found.append(_from_item(item))
+        return found
     if not _use_dynamo():
         return []
 
@@ -237,7 +258,7 @@ def _chain(encounter_id: str) -> list[Entry]:
     and write a second, unlinked chain over the top of the real one.
     """
     chain = _entries.get(encounter_id)
-    if chain is None:
+    if chain is None or _use_shared_store():
         chain = _load_all(encounter_id)
         _entries[encounter_id] = chain
     return chain
@@ -377,7 +398,7 @@ def record(
                 # on top of whatever actually landed, rather than assuming our
                 # own next number is free — their entry is now our prev_hash.
                 last_error = e
-                if not _use_dynamo():
+                if not (_use_dynamo() or _use_shared_store()):
                     # No durable store to reconcile against: in local mode the
                     # in-memory chain IS the store, and `_load_all` returns []
                     # by definition rather than because anything is wrong. Step

@@ -28,13 +28,13 @@ def client():
     accounts._clinicians.clear()
     accounts._magic_tokens.clear()
     accounts._access_requests.clear()
-    storage._hospitals.clear()
+    storage._reset_for_tests()
     c = TestClient(app, headers={"User-Agent": f"pytest-{uuid.uuid4().hex}"})
     yield c
     accounts._clinicians.clear()
     accounts._magic_tokens.clear()
     accounts._access_requests.clear()
-    storage._hospitals.clear()
+    storage._reset_for_tests()
 
 
 def _token(link: str) -> str:

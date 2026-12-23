@@ -78,10 +78,11 @@ def available() -> bool:
     features do not silently disable themselves in production, where we run on
     Bedrock and that key is intentionally unset.
     """
-    if provider() == "bedrock":
-        return True
     from lib.config import settings  # noqa: PLC0415
 
+    if provider() == "bedrock":
+        # The hosted demo has no AWS role, so a Bedrock call there can only fail.
+        return settings.solace_mode != "hosted"
     return bool(settings.anthropic_api_key)
 
 

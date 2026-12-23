@@ -12,6 +12,7 @@ no artifacts exist at all.
 from __future__ import annotations
 
 import logging
+import lzma
 import pickle
 import re
 from functools import lru_cache
@@ -106,6 +107,11 @@ def _load() -> dict | None:
         import lightgbm as lgb
         boosters = []
         for i in range(n_folds):
+            packed = MODELS_DIR / f"lgbm_fold{i}.txt.xz"
+            if packed.exists():
+                with lzma.open(packed, "rt", encoding="utf-8") as f:
+                    boosters.append(lgb.Booster(model_str=f.read()))
+                continue
             path = _resolve_model_path(i, "lgbm")
             if path is None:
                 log.warning("triage_ml: could not load lgbm fold %d", i)

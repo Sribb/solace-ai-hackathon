@@ -165,6 +165,11 @@ def magic_request(
     """
     if body is None or not body.email.strip():
         raise HTTPException(status_code=400, detail="email required")
+    if settings.solace_mode == "hosted":
+        raise HTTPException(
+            status_code=503,
+            detail="Email sign-in is off in the public demo. Use the demo name and PIN instead.",
+        )
 
     source_ip, user_agent = _client_meta(request)
     identity_hash = quota.identity_of(source_ip, user_agent)

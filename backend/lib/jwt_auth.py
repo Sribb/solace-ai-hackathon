@@ -23,6 +23,9 @@ MAX_FAILED_ATTEMPTS = 5       # lock after this many failures
 LOCKOUT_WINDOW_SECONDS = 900  # 15-minute window for counting failures
 LOCKOUT_DURATION_SECONDS = 1800  # 30-minute lockout
 
+# The accounts offered on the demo workspace's sign-in card.
+_DEMO_NAMES = ("Dr. Chen", "Dr. Patel", "Dr. Kim")
+
 # JWT algorithm confusion hardening: the accepted algorithm set is a fixed
 # constant and is NEVER read from the secret payload or the token header.
 # Allowing the token to dictate its own algorithm enables the classic
@@ -58,7 +61,7 @@ def _auth_secret() -> dict:
     (PIN + magic-link) runs on a laptop without AWS. This key is dev-only and
     never used in aws mode, where Secrets Manager is the sole source.
     """
-    if settings.solace_mode != "aws":
+    if settings.solace_mode == "local":
         # Second lock on the same door. main.py refuses to boot a Lambda in local
         # mode, and this refuses to hand out the dev key there regardless of how
         # the process got started — an import-time path, a script, a future entry
@@ -71,18 +74,18 @@ def _auth_secret() -> dict:
         if is_deployed():
             raise RuntimeError(
                 "Refusing to issue the local dev signing key inside AWS Lambda. "
-                "SOLACE_MODE must be 'aws' in a deployed environment."
+                "SOLACE_MODE must be 'aws' or 'hosted' in a deployed environment."
             )
         return {
             "JWT_SIGNING_KEY": "local-dev-only-signing-key-not-for-production",
             "JWT_ALGORITHM": "HS256",
-            "DEMO_CLINICIANS": {},
+            "DEMO_CLINICIANS": dict.fromkeys(_DEMO_NAMES, settings.demo_clinician_pin),
         }
     import os  # noqa: PLC0415
 
     # Free-tier demo deployments: same JSON, from a Lambda environment variable
     # (see lib/config.hydrate_from_secrets_manager).
-    if os.environ.get("SOLACE_SECRETS_SOURCE") == "env":
+    if settings.solace_mode == "hosted" or os.environ.get("SOLACE_SECRETS_SOURCE") == "env":
         return json.loads(os.environ["SOLACE_CLINICIAN_AUTH_JSON"])
 
     import boto3  # noqa: PLC0415
@@ -98,8 +101,40 @@ def _table(name: str):
     return boto3.resource("dynamodb", region_name=settings.aws_region).Table(name)
 
 
+@lru_cache(maxsize=8)
+def _pin_hash(pin: str) -> str:
+    import bcrypt  # noqa: PLC0415
+
+    return bcrypt.hashpw(pin.encode(), bcrypt.gensalt(rounds=10)).decode()
+
+
+def _demo_clinician(hospital_id: str, name: str) -> dict | None:
+    """A demo account, for the modes with no clinician table.
+
+    Only the demo workspace has these. Their PINs are printed on its sign-in
+    card, so they must never open any other hospital.
+    """
+    if hospital_id != settings.demo_hospital_id:
+        return None
+    wanted = name.lower().strip()
+    for display, pin in (_auth_secret().get("DEMO_CLINICIANS") or {}).items():
+        if display.lower() == wanted:
+            slug = "".join(c if c.isalnum() else "-" for c in wanted).strip("-")
+            return {
+                "clinician_id": f"demo-{slug}",
+                "hospital_id": hospital_id,
+                "name": display,
+                "name_lower": wanted,
+                "role": "clinician",
+                "pin_hash": _pin_hash(str(pin)),
+            }
+    return None
+
+
 def find_clinician(hospital_id: str, name: str) -> dict | None:
     """Look up a clinician by their display name within a hospital."""
+    if settings.solace_mode != "aws":
+        return _demo_clinician(hospital_id, name)
     resp = _table("solace-clinicians").query(
         IndexName="hospital_name-index",
         KeyConditionExpression="hospital_id = :h AND name_lower = :n",
@@ -183,6 +218,8 @@ def _local_is_locked(clinician_id: str) -> bool:
 
 def check_lockout(clinician_id: str) -> bool:
     """Return True if the clinician is currently locked out due to too many failed attempts."""
+    if settings.solace_mode == "hosted":
+        return _local_is_locked(clinician_id)
     try:
         tbl = _table("solace-clinicians")
         resp = tbl.get_item(
@@ -206,6 +243,9 @@ def check_lockout(clinician_id: str) -> bool:
 
 def record_failed_attempt(clinician_id: str) -> None:
     """Increment failed login counter. Triggers lockout at MAX_FAILED_ATTEMPTS."""
+    if settings.solace_mode == "hosted":
+        _local_record_failure(clinician_id)
+        return
     try:
         now = int(time.time())
         tbl = _table("solace-clinicians")
@@ -270,6 +310,10 @@ def record_failed_attempt(clinician_id: str) -> None:
 
 def clear_failed_attempts(clinician_id: str) -> None:
     """Reset failed login counter on successful login."""
+    if settings.solace_mode == "hosted":
+        _local_attempts.pop(clinician_id, None)
+        _local_locks.pop(clinician_id, None)
+        return
     try:
         _table("solace-clinicians").update_item(
             Key={"clinician_id": clinician_id},
@@ -340,6 +384,8 @@ def verify_token(token: str) -> Session:
 
 def update_last_login(clinician_id: str) -> None:
     """Best-effort update of the clinician's last_login_at."""
+    if settings.solace_mode != "aws":
+        return
     from datetime import datetime, timezone  # noqa: PLC0415
 
     now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")

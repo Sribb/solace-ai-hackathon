@@ -27,6 +27,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from db import shared_store
 from lib import audit as _audit
 from lib.config import settings
 
@@ -52,6 +53,40 @@ def _hmac_key() -> bytes:
     from lib import jwt_auth  # noqa: PLC0415 — avoid top-level circular with jwt_auth
 
     return jwt_auth._auth_secret()["JWT_SIGNING_KEY"].encode()
+
+
+def _save(item: dict[str, Any]) -> None:
+    if settings.solace_mode == "aws":
+        _table().put_item(Item=item)
+        return
+    shared_store.put("intake-nonce", item["nonce"], item, ttl=TTL_SECONDS)
+
+
+def _find(token: str) -> dict[str, Any] | None:
+    if settings.solace_mode != "aws":
+        return shared_store.get("intake-nonce", token)
+    # ConsistentRead=True closes the eventual-consistency window between the
+    # put_item in /start-intake and this GET, essential for the IP-hash match
+    # to be reliable under high concurrency.
+    return _table().get_item(Key={"nonce": token}, ConsistentRead=True).get("Item")
+
+
+def _burn(item: dict[str, Any]) -> None:
+    """Mark the nonce used. Raises if it already was."""
+    now = int(time.time())
+    if settings.solace_mode != "aws":
+        # Read, then write: two instances could both pass in the same instant.
+        # DynamoDB closes that gap with a condition and a cache cannot.
+        if item.get("used"):
+            raise ValueError("nonce already used")
+        _save({**item, "used": True, "used_at": now})
+        return
+    _table().update_item(
+        Key={"nonce": item["nonce"]},
+        UpdateExpression="SET used = :t, used_at = :n",
+        ConditionExpression="used = :f",
+        ExpressionAttributeValues={":t": True, ":f": False, ":n": now},
+    )
 
 
 def _fingerprint(source_ip: str | None, user_agent: str | None) -> dict[str, str]:
@@ -82,7 +117,7 @@ def issue(
         "used": False,
         "ttl": now + TTL_SECONDS,
     }
-    _table().put_item(Item=item)
+    _save(item)
     return {"token": nonce, "expires_at": now + TTL_SECONDS}
 
 
@@ -108,14 +143,10 @@ def require(
         )
 
     try:
-        # ConsistentRead=True closes the eventual-consistency window between the
-        # put_item in /start-intake and this GET — essential for the IP-hash match
-        # to be reliable under high concurrency.
-        resp = _table().get_item(Key={"nonce": token}, ConsistentRead=True)
+        item = _find(token)
     except Exception as e:  # noqa: BLE001
         log.warning("nonce lookup failed: %s", e)
         raise HTTPException(status_code=500, detail="intake token lookup failed")
-    item = resp.get("Item")
     if not item:
         _audit.record(
             clinician_id=None, clinician_name=None, action="abuse.intake_bad_nonce",
@@ -166,12 +197,7 @@ def require(
     # Now atomic mark-used. If someone else already burned the nonce between our
     # GET and here, this fails cleanly.
     try:
-        _table().update_item(
-            Key={"nonce": token},
-            UpdateExpression="SET used = :t, used_at = :n",
-            ConditionExpression="used = :f",
-            ExpressionAttributeValues={":t": True, ":f": False, ":n": int(time.time())},
-        )
+        _burn(item)
     except Exception:
         _audit.record(
             clinician_id=None, clinician_name=None, action="abuse.intake_nonce_reuse",

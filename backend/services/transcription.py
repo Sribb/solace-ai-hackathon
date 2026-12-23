@@ -59,6 +59,8 @@ def transcribe(
     from lib import ai_log  # noqa: PLC0415
 
     prov = _provider()
+    if settings.solace_mode == "hosted" and prov == "aws":
+        raise TranscriptionError("recorded audio is off in the public demo, please type instead")
     try:
         if prov == "aws":
             result = _aws_transcribe(audio_bytes, filename, language_hint)

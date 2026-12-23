@@ -109,6 +109,8 @@ def generate_and_upload(script: str, language: str, patient_id: str) -> str | No
     from lib import ai_log  # noqa: PLC0415
 
     prov = _provider()
+    if settings.solace_mode == "hosted" and prov == "aws":
+        return None  # no Polly behind the public demo; the page shows the same text
     try:
         if prov == "aws":
             mp3_bytes = _aws_polly_synthesize(script, language)

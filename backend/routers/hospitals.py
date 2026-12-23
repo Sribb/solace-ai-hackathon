@@ -107,6 +107,12 @@ def provision_hospital(body: ProvisionHospitalBody | None = None, request: Reque
     downstream per-hospital route."""
     if body is None or not body.name.strip():
         raise HTTPException(status_code=400, detail="hospital name is required")
+    if settings.solace_mode == "hosted":
+        # Its admin signs in from an emailed link, and the demo cannot send one.
+        raise HTTPException(
+            status_code=503,
+            detail="New workspaces are off in the public demo. Open the demo workspace instead.",
+        )
 
     source_ip = None
     user_agent = None

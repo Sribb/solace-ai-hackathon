@@ -52,6 +52,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
 from lib import ehr_vendors, jwt_auth, smart_auth
+from lib.config import settings
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +66,8 @@ router = APIRouter(prefix="/api/auth/ehr", tags=["ehr-auth"])
 
 @router.get("/vendors")
 def list_vendors() -> dict:
+    if settings.solace_mode == "hosted":
+        return {"vendors": []}  # the public demo is connected to no hospital record system
     return {"vendors": ehr_vendors.list_public()}
 
 

@@ -16,6 +16,7 @@ import logging
 import time
 from typing import Any
 
+from db import shared_store
 from lib.config import settings
 
 log = logging.getLogger(__name__)
@@ -39,6 +40,8 @@ def _normalize(key: str, scope: str) -> str:
 def get_cached(key: str, *, scope: str) -> dict[str, Any] | None:
     if not key:
         return None
+    if settings.solace_mode != "aws":
+        return shared_store.get("idempotency", _normalize(key, scope))
     try:
         resp = _table().get_item(Key={"key": _normalize(key, scope)}, ConsistentRead=True)
     except Exception as e:  # noqa: BLE001
@@ -57,6 +60,9 @@ def get_cached(key: str, *, scope: str) -> dict[str, Any] | None:
 
 def save(key: str, scope: str, response: dict[str, Any]) -> None:
     if not key:
+        return
+    if settings.solace_mode != "aws":
+        shared_store.put("idempotency", _normalize(key, scope), response, ttl=TTL_SECONDS)
         return
     try:
         _table().put_item(Item={
