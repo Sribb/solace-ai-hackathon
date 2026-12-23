@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -24,16 +25,26 @@ PIN = "908172"
 
 
 class FakeCache:
-    """The part of vercel.cache.RuntimeCache the store uses."""
+    """The part of vercel.cache.RuntimeCache the store uses.
+
+    With `behind` on, some reads are answered by a copy that is one write late,
+    which is what the real one was caught doing.
+    """
 
     def __init__(self) -> None:
         self.items: dict[str, str] = {}
+        self.behind = False
+        self._late: dict[str, str | None] = {}
+        self._dice = random.Random(7)
 
     def get(self, key):
+        if self.behind and self._dice.random() < 0.4:
+            return self._late.get(key)
         return self.items.get(key)
 
     def set(self, key, value, options=None):
         assert isinstance(value, str)
+        self._late[key] = self.items.get(key)
         self.items[key] = value
 
     def delete(self, key):
@@ -59,6 +70,7 @@ def hosted(monkeypatch):
 def _forget_process() -> None:
     """What a cold start looks like from inside the process."""
     shared_store.reset()
+    shared_store._WRITER = uuid.uuid4().hex[:12]
     ledger.reset()
     jwt_auth._auth_secret.cache_clear()
     jwt_auth.reset_local_attempts()
@@ -134,11 +146,60 @@ def test_a_check_in_token_is_spent_on_every_instance(client):
     assert "already used" in again.json()["detail"]
 
 
-def test_a_newer_copy_beats_the_one_this_process_remembers(hosted):
-    storage.put_patient({"patient_id": "p1", "hospital_id": "demo", "esi_level": 4})
-    newer = json.loads(hosted.items["patient:p1"]) | {"esi_level": 1}
-    hosted.items["patient:p1"] = json.dumps(newer)
+def _names(hospital="demo") -> list[str]:
+    return [p["patient_id"] for p in storage.list_patients_for_hospital(hospital, "all")]
+
+
+def _put(pid, esi=4):
+    storage.put_patient({"patient_id": pid, "hospital_id": "demo", "esi_level": esi})
+
+
+def test_no_patient_is_dropped_when_the_cache_answers_with_old_copies(hosted):
+    """The first deploy lost one of six sample patients exactly this way."""
+    hosted.behind = True
+    for i in range(12):
+        _put(f"p{i}")
+    assert sorted(_names()) == sorted(f"p{i}" for i in range(12))
+
+
+def test_instances_writing_at_once_do_not_erase_each_other(hosted):
+    hosted.behind = True
+    memories = [{}, {}, {}]
+    writers = [f"writer-{i}" for i in range(3)]
+    for i in range(15):
+        shared_store._memory, shared_store._WRITER = memories[i % 3], writers[i % 3]
+        _put(f"p{i}")
+    for memory, writer in zip(memories, writers):  # each looks at its own board once
+        shared_store._memory, shared_store._WRITER = memory, writer
+        for _ in range(4):
+            _names()
+    _forget_process()  # and a fourth instance that has never seen any of it
+    hosted.behind = False
+    assert sorted(_names()) == sorted(f"p{i}" for i in range(15))
+
+
+def test_a_newer_shared_copy_beats_the_one_this_process_remembers(hosted):
+    _put("p1", esi=4)
+    mine = dict(shared_store._memory)
+    _forget_process()
+    storage.update_patient("p1", {"esi_level": 1})
+    shared_store._memory.clear()
+    shared_store._memory.update(mine)
     assert storage.get_patient("p1")["esi_level"] == 1
+
+
+def test_an_older_shared_copy_never_undoes_a_new_score(hosted):
+    _put("p1", esi=4)
+    hosted.behind = True
+    storage.update_patient("p1", {"esi_level": 1})
+    assert {storage.get_patient("p1")["esi_level"] for _ in range(20)} == {1}
+
+
+def test_a_forgotten_patient_does_not_come_back(hosted):
+    _put("p1")
+    hosted.behind = True
+    storage.forget_patient("p1")
+    assert all(storage.get_patient("p1") is None and _names() == [] for _ in range(20))
 
 
 def test_a_cache_that_forgets_early_does_not_lose_this_process_copy(hosted):

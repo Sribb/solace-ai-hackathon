@@ -112,9 +112,8 @@ class LedgerUnavailable(RuntimeError):
     """
 
 
-# How many times a writer will step to the next sequence number before giving
-# up. Contention is one competing writer per attempt, so anything past a handful
-# means something is badly wrong and spinning inside a request will not fix it.
+# Attempts at the next sequence number before giving up. Each means one competing
+# writer, so past a handful something is wrong and spinning will not fix it.
 _MAX_SEQ_ATTEMPTS = 8
 
 
@@ -123,7 +122,6 @@ def _use_dynamo() -> bool:
 
 
 def _use_shared_store() -> bool:
-    """Hosted mode: several instances, no DynamoDB. See db/shared_store.py."""
     return settings.solace_mode == "hosted"
 
 
@@ -163,9 +161,7 @@ def _persist(entry: Entry) -> None:
     denying UpdateItem and DeleteItem on this table, it is an immutability claim
     an auditor can check without reading our source.
     """
-    if _use_shared_store():
-        # Same refusal as the DynamoDB condition below without its guarantee: a
-        # cache cannot check and write in one step. Not an immutability claim.
+    if _use_shared_store():  # the same refusal, without the database's guarantee
         key = f"{entry.encounter_id}#{entry.seq}"
         if shared_store.get("ledger", key) is not None:
             raise SequenceTaken(entry.seq)
@@ -173,7 +169,6 @@ def _persist(entry: Entry) -> None:
         return
     if not _use_dynamo():
         return  # in-memory chain is the store in local mode
-
     from botocore.exceptions import ClientError  # noqa: PLC0415
 
     item = _to_item(entry)

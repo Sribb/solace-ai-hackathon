@@ -3,13 +3,22 @@
 local   Records live in this process. Restarting the server clears them.
 hosted  Vercel may run several copies of the function and may stop any of them
         between two requests, so a check-in written by one copy has to be
-        readable from the next. Records go to Vercel's Runtime Cache as well,
-        and the process copy is only the fallback.
+        readable from the next. Records go to Vercel's Runtime Cache as well.
 
-The Runtime Cache is a cache. Items expire, and the platform may evict one
-early. That is acceptable for a public demo full of made-up patients, and it is
-the reason hosted mode must never hold a real one. /health reports which store
-is answering, so nobody has to take this comment's word for it.
+The Runtime Cache is a cache, and two of its habits shape this file.
+
+It can answer with an old copy just after a write. So every record carries the
+time it was written, and a read takes the newer of the shared copy and this
+process's own. A delete is a write too, or the old copy would come back.
+
+It cannot list keys or update one in a single step. A shared list of patient ids
+would lose a patient whenever two writers overlapped, and did: the first deploy
+dropped one of six from the board. So each process appends to a list only it
+writes, and a reader joins the lists.
+
+Items expire and can be evicted early. That is acceptable for a public demo full
+of made-up patients, and it is why hosted mode must never hold a real one.
+/health reports which store is answering.
 """
 from __future__ import annotations
 
@@ -17,6 +26,7 @@ import json
 import logging
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -27,10 +37,12 @@ log = logging.getLogger(__name__)
 DEFAULT_TTL_SECONDS = 24 * 3600
 # Hobby projects on one Vercel team share a cache, so the prefix is what keeps
 # another project's keys away from ours.
-_NAMESPACE = "solace-hosted-v1"
-_MAX_GROUP = 200
+_NAMESPACE = "solace-hosted-v2"
+_MAX_PER_WRITER = 200
 
-_memory: dict[str, tuple[float, str]] = {}
+_WRITER = uuid.uuid4().hex[:12]  # this process
+# full key -> {"at": written, "until": expires, "value": anything, or absent once deleted}
+_memory: dict[str, dict[str, Any]] = {}
 _lock = threading.RLock()
 _warned = False
 
@@ -50,75 +62,90 @@ def _cache(*, strict: bool = False):
     return RuntimeCache(namespace=_NAMESPACE, strict=strict)
 
 
-def _key(kind: str, key: str) -> str:
-    return f"{kind}:{key}"
+def _write(full: str, entry: dict[str, Any]) -> None:
+    body = json.dumps(entry, default=str)
+    with _lock:
+        _memory[full] = json.loads(body)
+    cache = _cache()
+    if cache is not None:
+        cache.set(full, body, {"ttl": max(1, int(entry["until"] - time.time()))})
 
 
 def put(kind: str, key: str, record: Any, *, ttl: int = DEFAULT_TTL_SECONDS) -> None:
     """Write one record. The caller's object is copied, never kept."""
-    full = _key(kind, key)
-    body = json.dumps(record, default=str)
-    with _lock:
-        _memory[full] = (time.time() + ttl, body)
-    cache = _cache()
-    if cache is not None:
-        cache.set(full, body, {"ttl": ttl})
+    now = time.time()
+    _write(f"{kind}:{key}", {"at": now, "until": now + ttl, "value": record})
 
 
 def get(kind: str, key: str) -> Any | None:
-    """Read one record. The shared copy wins, because another instance may have
-    written a newer one than the copy this process is holding."""
-    full = _key(kind, key)
+    """Read one record: the newer of the shared copy and this process's own."""
+    full = f"{kind}:{key}"
+    with _lock:
+        newest = _memory.get(full)
     cache = _cache()
     body = cache.get(full) if cache is not None else None
-    if body is None:
-        with _lock:
-            entry = _memory.get(full)
-            if entry is None:
-                return None
-            expires, body = entry
-            if expires < time.time():
-                _memory.pop(full, None)
-                return None
-    return json.loads(body)
+    if body is not None:
+        shared = json.loads(body)
+        if newest is None or shared["at"] >= newest["at"]:
+            newest = shared
+    if newest is None or newest["until"] < time.time():
+        return None
+    return json.loads(json.dumps(newest.get("value")))
 
 
-def delete(kind: str, key: str) -> None:
-    full = _key(kind, key)
+def delete(kind: str, key: str, *, ttl: int = DEFAULT_TTL_SECONDS) -> None:
+    now = time.time()
+    _write(f"{kind}:{key}", {"at": now, "until": now + ttl})
+
+
+def _writers(kind: str, group: str) -> list[str]:
+    """Every process known to have added to a group, this one's memory included.
+
+    The register is the one thing processes do overwrite, so a name can drop out
+    of it. Whoever still remembers that name puts it back, here.
+    """
+    full = f"{kind}-writers:{group}"
     with _lock:
-        _memory.pop(full, None)
+        names = set((_memory.get(full) or {}).get("value") or [])
     cache = _cache()
     if cache is not None:
-        cache.delete(full)
+        body = cache.get(full)
+        shared = set((json.loads(body).get("value") if body else None) or [])
+        missing = names - shared
+        names |= shared
+        if missing:
+            put(f"{kind}-writers", group, sorted(names))
+    return sorted(names)
 
 
 def add_to_group(kind: str, group: str, key: str, *, ttl: int = DEFAULT_TTL_SECONDS) -> None:
-    """Remember that `key` belongs to `group`, oldest first.
+    """Remember that `key` belongs to `group`."""
+    with _lock:
+        mine = f"{group}@{_WRITER}"
+        rows = [r for r in (get(f"{kind}-members", mine) or []) if r[1] != key]
+        rows.append([time.time(), key])
+        put(f"{kind}-members", mine, rows[-_MAX_PER_WRITER:], ttl=ttl)
+        names = _writers(kind, group)
+        if _WRITER not in names:
+            put(f"{kind}-writers", group, sorted([*names, _WRITER]), ttl=ttl)
 
-    The cache cannot list its keys, so membership is a record of its own. Two
-    instances adding at the same moment can lose one of the two, so the write is
-    read back and repeated if this key did not survive.
-    """
-    index = f"{kind}-index"
-    for _ in range(3):
-        with _lock:
-            members = [k for k in (get(index, group) or []) if k != key]
-            put(index, group, [*members, key][-_MAX_GROUP:], ttl=ttl)
-        if key in (get(index, group) or []):
-            return
-    log.warning("could not add a %s record to its group index", kind)
+
+def _members(kind: str, group: str) -> list[str]:
+    rows = [r for w in _writers(kind, group) for r in get(f"{kind}-members", f"{group}@{w}") or []]
+    return list(dict.fromkeys(key for _, key in sorted(rows)))
 
 
 def delete_group(kind: str, group: str) -> None:
-    """Drop every record in a group, and the group itself."""
-    for key in get(f"{kind}-index", group) or []:
+    """Drop every record in a group, and empty the group."""
+    for key in _members(kind, group):
         delete(kind, key)
-    delete(f"{kind}-index", group)
+    for writer in _writers(kind, group):
+        put(f"{kind}-members", f"{group}@{writer}", [])
 
 
 def in_group(kind: str, group: str) -> list[Any]:
     """Every live record in a group, oldest first. Expired ones are skipped."""
-    keys = get(f"{kind}-index", group) or []
+    keys = _members(kind, group)
     if _cache() is None or len(keys) < 2:
         found = [get(kind, k) for k in keys]
     else:
