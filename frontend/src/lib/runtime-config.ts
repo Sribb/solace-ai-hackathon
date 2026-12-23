@@ -3,7 +3,7 @@
  *
  * Baked env vars (VITE_API_BASE_URL / VITE_PUBLIC_URL) remain the fallback,
  * but config.json wins if present. This means changing the API URL no longer
- * requires a full bundle rebuild — just redeploy config.json via Amplify.
+ * requires a full bundle rebuild — just redeploy config.json.
  */
 import { api } from "./api";
 
@@ -38,6 +38,9 @@ export async function loadRuntimeConfig(): Promise<RuntimeConfig> {
       };
       // Override axios baseURL so existing code in api.ts picks up the runtime value
       if (cached.apiBaseUrl) api.defaults.baseURL = cached.apiBaseUrl;
+      // The demo's backend sleeps when nobody is using it and takes about ten
+      // seconds to load its models. Wake it while the visitor reads the page.
+      if (cached.publicDemo) void fetch(`${cached.apiBaseUrl}/health`).catch(() => undefined);
       return cached;
     }
   } catch {

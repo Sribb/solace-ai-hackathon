@@ -1,20 +1,19 @@
 import { useParams } from "react-router-dom";
 import { QRCodeSVG } from "qrcode.react";
+import { getRuntimeConfig } from "../lib/runtime-config";
 
 /**
  * Standalone QR-code page for the demo. Shows a large, high-contrast code
  * pointing at the patient-intake URL for the given hospital. Intended to be
  * displayed on a laptop / kiosk so judges can scan from their phones.
  *
- * Always targets the Vercel production URL, regardless of which host is
- * serving this page — that way the Amplify dashboard-view and the Vercel
- * public-facing deploy both hand patients the same canonical intake URL.
+ * Uses the public address from config.json, so a staff-only copy of the site
+ * still hands patients the public one.
  */
-const PATIENT_PUBLIC_ORIGIN = "https://solacedemoai.vercel.app";
 
 export default function QRCard() {
   const { hospitalId = "demo" } = useParams();
-  const intakeUrl = `${PATIENT_PUBLIC_ORIGIN}/${hospitalId}`;
+  const intakeUrl = `${getRuntimeConfig().publicUrl || window.location.origin}/${hospitalId}`;
 
   return (
     <div
@@ -69,7 +68,7 @@ export default function QRCard() {
       </div>
 
       <div className="text-[11px] uppercase tracking-[0.22em] text-text-muted font-semibold">
-        AI-assisted ER triage · Hook&apos;em Hacks 2026
+        AI-assisted ER check-in
       </div>
     </div>
   );
