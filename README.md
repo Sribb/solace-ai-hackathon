@@ -2,14 +2,14 @@
 
 **AI-native patient intake and clinical triage for emergency departments.**
 
-[![Watch the 2-min Solace demo on YouTube](https://img.shields.io/badge/Watch_the_2--min_demo-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/watch?v=IamvthYhYMg)
+[![Watch the Solace demo on YouTube](https://img.shields.io/badge/Watch_the_demo-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/HrHsJd0nOrk)
 
 ### ▶️ See it live
 
 | | |
 |---|---|
 | 🏥 **Product app, start here** | **[solace-ai-demo.vercel.app/showcase](https://solace-ai-demo.vercel.app/showcase)**: signs in by itself, patient on the left, nurse on the right |
-| 📹 **2-min walkthrough** | **[▶️ Watch the demo on YouTube](https://www.youtube.com/watch?v=IamvthYhYMg)** (recorded before December 2026) |
+| 📹 **3-min walkthrough** | **[▶️ Watch the demo on YouTube](https://youtu.be/HrHsJd0nOrk)**: the current app, recorded December 2026 |
 | 🌐 **Marketing site** | **[mysolaceclinic.com](https://mysolaceclinic.com)** |
 | 🔌 **Live API health** | [`/health`](https://solace-ai-api.vercel.app/health) returns `"mode":"hosted"` and `"triage":"trained_ensemble"` |
 
@@ -19,13 +19,17 @@
 
 ### Screenshots
 
-| Clinician terminal — provisional ESI + AI pre-brief | Live patient queue |
-|---|---|
-| ![Clinician terminal](landing/public/assets/shots/terminal.png) | ![Live queue](landing/public/assets/shots/queue.png) |
+These are from the current live demo. Every patient is made up.
 
-| EHR auto-match | Multilingual voice intake | AI care plan |
-|---|---|---|
-| ![EHR pull](landing/public/assets/shots/ehr-clean.png) | ![Voice intake](landing/public/assets/shots/voice.png) | ![Care plan](landing/public/assets/shots/plan.png) |
+![Triage that double-checks its own AI](docs/images/cover.jpg)
+
+| The nurse's board | Why a score was raised |
+|---|---|
+| ![The nurse's board, sorted by urgency](docs/images/board.jpg) | ![The safety limit, its source, and what the model alone thought](docs/images/why.jpg) |
+
+| Four real check-ins | How a score is decided |
+|---|---|
+| ![Four patient results in three languages](docs/images/phones.jpg) | ![The model, the danger signs and the vitals limits](docs/images/checks.jpg) |
 
 ---
 
@@ -243,8 +247,8 @@ No AWS account required. The backend runs with in-memory storage and falls back 
 
 ```bash
 # 1. Clone and configure
-git clone https://github.com/Dhruvjain35/solace-ai.git
-cd solace-ai
+git clone https://github.com/Sribb/solace-ai-hackathon.git
+cd solace-ai-hackathon
 cp .env.example .env
 # Fill in ANTHROPIC_API_KEY and OPENAI_API_KEY; leave SOLACE_MODE=local
 

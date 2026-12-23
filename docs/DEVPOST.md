@@ -1,5 +1,7 @@
 # Solace — Devpost submission copy
 
+> **Old document.** This was written for an earlier event in summer 2026 and is kept for the record. Some of its links no longer work, and parts of it no longer describe the public demo. For the current version, see the [README](../README.md) and [CHANGELOG](../CHANGELOG.md).
+
 > Paste these into the Devpost form. Theme: **Healthcare & HealthTech** (secondary: AI/ML).
 > Demo video: https://www.youtube.com/watch?v=vFjxtGklkCo
 

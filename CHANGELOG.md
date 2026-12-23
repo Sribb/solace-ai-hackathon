@@ -22,6 +22,7 @@ Starting point: `b9d0b9e`, December 6.
 **Changed**
 - The queue, wait times and patient page use the newest score. A "Discharge" suggestion goes on hold when vitals make the patient more urgent. (`651ee81`)
 - Check-in scoring moved out of the request handler. (`6e642e4`)
+- The README shows the current app and links the current video.
 - The demo points at its new backend (`29ff243`) and starts on typing instead of voice (`08e1854`).
 
 **Fixed**

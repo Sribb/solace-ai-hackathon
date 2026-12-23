@@ -1,5 +1,7 @@
 # H0: Hack the Zero Stack — Solace submission package
 
+> **Old document.** This was written for an earlier event in summer 2026 and is kept for the record. Some of its links no longer work, and parts of it no longer describe the public demo. For the current version, see the [README](../README.md) and [CHANGELOG](../CHANGELOG.md).
+
 ## ⏳ LIVE DRAFT STATUS (Devpost submission #1066936)
 Draft is created and these fields are FILLED in the form (do not reload the open tab or they may be lost before you save):
 - **Project name:** Solace — AI-native ED intake & triage
