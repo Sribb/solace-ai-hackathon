@@ -2,14 +2,14 @@
 
 **AI-native patient intake and clinical triage for emergency departments.**
 
-[![Watch the Solace demo on YouTube](https://img.shields.io/badge/Watch_the_demo-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/HrHsJd0nOrk)
+[![Watch the Solace demo on YouTube](https://img.shields.io/badge/Watch_the_demo-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/v_GUeH8lrjM)
 
 ### ▶️ See it live
 
 | | |
 |---|---|
 | 🏥 **Product app, start here** | **[solace-ai-demo.vercel.app/showcase](https://solace-ai-demo.vercel.app/showcase)**: signs in by itself, patient on the left, nurse on the right |
-| 📹 **3-min walkthrough** | **[▶️ Watch the demo on YouTube](https://youtu.be/HrHsJd0nOrk)**: the current app, recorded December 2026 |
+| 📹 **3-min walkthrough** | **[▶️ Watch the demo on YouTube](https://youtu.be/v_GUeH8lrjM)**: the current app, recorded December 2026 |
 | 🌐 **Marketing site** | **[mysolaceclinic.com](https://mysolaceclinic.com)** |
 | 🔌 **Live API health** | [`/health`](https://solace-ai-api.vercel.app/health) returns `"mode":"hosted"` and `"triage":"trained_ensemble"` |
 
