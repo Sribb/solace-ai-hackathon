@@ -8,15 +8,14 @@
 
 | | |
 |---|---|
-| 🏥 **Product app — judges start here** | **[solaceaidemo.vercel.app/showcase](https://solaceaidemo.vercel.app/showcase)** — auto-signs in, split-screen patient + clinician view |
-| 📹 **2-min walkthrough** | **[▶️ Watch the demo on YouTube](https://www.youtube.com/watch?v=IamvthYhYMg)** |
+| 🏥 **Product app, start here** | **[solace-ai-demo.vercel.app/showcase](https://solace-ai-demo.vercel.app/showcase)**: signs in by itself, patient on the left, nurse on the right |
+| 📹 **2-min walkthrough** | **[▶️ Watch the demo on YouTube](https://www.youtube.com/watch?v=IamvthYhYMg)** (recorded before December 2026) |
 | 🌐 **Marketing site** | **[mysolaceclinic.com](https://mysolaceclinic.com)** |
-| 🔌 **Live API health** | [`/health`](https://7ew5f2x01d.execute-api.us-east-1.amazonaws.com/health) → `{"status":"ok","mode":"aws","triage":"trained_ensemble"}` — the real 4-model ML ensemble is running in production, not a stub |
-| 🗄️ **Live Vercel → DynamoDB** | [`mysolaceclinic.com/api/stats`](https://mysolaceclinic.com/api/stats) — a Vercel serverless function that reads our production Amazon DynamoDB tables live on each request. Returns `"source":"dynamodb"` with real counts across the multi-table model. **Click it — this is the Vercel + AWS Database integration, verifiable in one request.** |
+| 🔌 **Live API health** | [`/health`](https://solace-ai-api.vercel.app/health) returns `"mode":"hosted"` and `"triage":"trained_ensemble"` |
 
-> Manual clinician sign-in (only if you skip `/showcase`): **Dr. Chen · PIN 224466**.
+> Clinician sign-in, if you skip `/showcase`: **Dr. Chen, PIN 224466**. Please use made-up details. Anyone can see what you type.
 
-> **For judges — populating the live clinician queue.** The clinician queue reads the `solace-patients` table, whose intake records self-expire on a DynamoDB TTL, so it may be empty when you arrive. To see it populated, either open **[/showcase](https://solaceaidemo.vercel.app/showcase)** (auto-signs in, split-screen patient + clinician), or run a 30-second intake at **[/demo](https://solaceaidemo.vercel.app/demo)** (pick a language, describe symptoms) and the patient appears in the live queue at **[/demo/clinician](https://solaceaidemo.vercel.app/demo/clinician)** (PIN 224466). The other tables ([`/api/stats`](https://mysolaceclinic.com/api/stats): clinicians, hospitals, EHR records) are always populated.
+> **What the public demo is.** Since December 2026 it runs in hosted mode: the same FastAPI app as one Vercel function, with the trained LightGBM models and all the safety rules, and no AWS and no language model. Records live in a shared cache and expire. The buttons that need a language model, like chart questions, do not work there. The AWS setup described below is the design for a real hospital and is not running right now.
 
 ### Screenshots
 
@@ -34,8 +33,8 @@
 > | Folder | What | Where it runs |
 > |---|---|---|
 > | `landing/` | Marketing site ([live](https://mysolaceclinic.com)) | Vercel, auto-deploys from `main` (see `landing/README.md`) |
-> | `frontend/` | The product app (patient intake + Atlas clinician terminal) | solaceaidemo.vercel.app |
-> | `backend/` | FastAPI on AWS Lambda | AWS |
+> | `frontend/` | The product app (patient intake + Atlas clinician terminal) | solace-ai-demo.vercel.app |
+> | `backend/` | FastAPI | Vercel for the public demo (`hosted/`, `scripts/build_hosted.sh`), AWS Lambda for the production design |
 
 Solace eliminates the dead time between a patient walking through the ED door and a clinician knowing what they need. A patient scans a QR code, speaks their symptoms in any language, and optionally photographs their injury or insurance card. Within seconds they hear a warm voice explain their triage level and what to expect while they wait. On the other side of the department, the clinician already has a full AI-generated pre-brief — provisional ESI level, SHAP attribution, clinical scribe draft, EHR pull — before the patient is roomed.
 
@@ -281,9 +280,11 @@ All three default to AWS BAA-covered services in production. Set to the direct A
 
 The acuity model is a **4-model stacked ensemble** — LightGBM + XGBoost + CatBoost + MLP, each trained with 5-fold stratified CV, stacked through a logistic-regression meta-learner, with ordinal threshold optimization (differential evolution + Nelder-Mead) and **split-conformal calibration** (90% coverage, with a separate noise-perturbed q-hat for robustness). Per-patient explanations come from LightGBM `pred_contrib` (SHAP). Feature engineering includes shock index, qSOFA/SIRS composites, keyword features (`kw_stroke`, `kw_seizure`, `kw_mi`, `kw_sepsis`), arrival-hour cyclic encoding, and vitals normalization — kept in sync between training (`scripts/train_triage_model.py`) and inference (`backend/services/triage_ml.py`).
 
-**The trained ensemble is live in production.** Hitting the deployed [`/health`](https://7ew5f2x01d.execute-api.us-east-1.amazonaws.com/health) returns `"triage": "trained_ensemble"` — the real models are loaded and serving. The artifacts (`lgbm_fold{0..4}.txt` + `artifacts.pkl`, ~340 MB) are hosted in S3 (`SOLACE_MODELS_BUCKET`) rather than committed to git due to size. To reproduce locally, obtain the Kaggle Triageist dataset and run `scripts/train_triage_model.py`; without artifacts the backend falls back to a deterministic clinical-heuristic simulation and `/health` reports `"clinical_simulation"`.
+**The public demo runs the trained models.** [`/health`](https://solace-ai-api.vercel.app/health) returns `"triage": "trained_ensemble"`. It serves the five LightGBM folds. The artifacts (`lgbm_fold{0..4}.txt` + `artifacts.pkl`, ~340 MB) are hosted in S3 (`SOLACE_MODELS_BUCKET`) rather than committed to git due to size. To reproduce locally, obtain the Kaggle Triageist dataset and run `scripts/train_triage_model.py`; without artifacts the backend falls back to a deterministic clinical-heuristic simulation and `/health` reports `"clinical_simulation"`.
 
-> **Demo vs production AI path.** The public demo deployment runs the direct Anthropic API on Claude Haiku (fast + low-cost) with full PHI redaction via the content guard. The HIPAA-by-construction path described in `SECURITY.md` (AWS Bedrock + Claude Sonnet under the AWS BAA) is one environment flag away (`CLAUDE_PROVIDER=bedrock`) and is what a real covered-entity deployment would use.
+> **Demo vs production AI path.** The public demo calls no language model at all. The path described in `SECURITY.md` (AWS Bedrock + Claude under the AWS BAA, `CLAUDE_PROVIDER=bedrock`) is what a real hospital deployment would use.
+
+> **After vitals.** The model can miss dangerous vitals, so published limits from the ESI Handbook (5th edition) and NEWS2 sit under it (`backend/services/bedside.py`). They can only make a score more urgent, and the nurse sees what was raised and why. No clinician has reviewed these limits yet.
 
 > **Honesty note on accuracy.** Reported model metrics are a *synthetic-data ceiling* — the ensemble is trained on the Kaggle Triageist dataset (~80k **synthetic** ED encounters), not real clinical records, and is **not clinically validated**. On real free-text the ML can over-default to the modal class (ESI 3); this is mitigated by a deterministic safety floor (`backend/services/triage_rules.py`) that can only *raise* acuity, never lower it. See `docs/clinical-performance-brief.md` for the full breakdown.
 
