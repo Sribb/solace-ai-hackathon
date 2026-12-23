@@ -107,8 +107,10 @@ export default function ClinicianLanding() {
         adminEmail.trim(),
       );
       setCreated(result);
-    } catch {
-      setError("We could not create that workspace. Try a different name.");
+    } catch (err: any) {
+      setError(
+        err?.response?.data?.detail || "We could not create that workspace. Try a different name.",
+      );
     } finally {
       setProvisioning(false);
     }

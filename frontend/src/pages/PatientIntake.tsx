@@ -6,6 +6,7 @@ import { MicButton } from "../components/patient/MicButton";
 import { MedicalInfoForm } from "../components/patient/MedicalInfoForm";
 import { PhotoCapture } from "../components/patient/PhotoCapture";
 import { FollowupQuestions, toAnswerList } from "../components/patient/FollowupQuestions";
+import { PublicDemoNotice } from "../components/patient/PublicDemoNotice";
 import { InsuranceScanner } from "../components/patient/InsuranceScanner";
 import { LanguageGate } from "../components/patient/LanguageGate";
 import { IdScanner } from "../components/patient/IdScanner";
@@ -17,6 +18,7 @@ import { TourLauncher } from "../components/tour/TourLauncher";
 import { useAudioRecorder } from "../hooks/useAudioRecorder";
 import { postIntake, postTranscribe, startIntake } from "../lib/api";
 import { isRTL, t, type LangCode } from "../lib/i18n";
+import { getRuntimeConfig } from "../lib/runtime-config";
 import type { FollowupQuestion, InsuranceFields, MedicalInfo } from "../types";
 
 type Step = "language" | "id-scan" | "welcome" | "medical" | "insurance" | "record" | "followups" | "submitting";
@@ -36,7 +38,9 @@ const emptyMedical: MedicalInfo = {
   smoker: null,
 };
 
-const stepOrder: Step[] = ["language", "id-scan", "welcome", "medical", "insurance", "record", "followups", "submitting"];
+const allSteps: Step[] = ["language", "id-scan", "welcome", "medical", "insurance", "record", "followups", "submitting"];
+// Reading a card or a photo needs a vision model, which the public demo has not got.
+const NEEDS_VISION: Step[] = ["id-scan", "insurance"];
 
 function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
@@ -47,6 +51,8 @@ export default function PatientIntake() {
   const navigate = useNavigate();
   const recorder = useAudioRecorder();
 
+  const { publicDemo } = getRuntimeConfig();
+  const stepOrder = publicDemo ? allSteps.filter((s) => !NEEDS_VISION.includes(s)) : allSteps;
   const [step, setStep] = useState<Step>("language");
   const [name, setName] = useState("");
   const [medical, setMedical] = useState<MedicalInfo>(emptyMedical);
@@ -208,11 +214,9 @@ export default function PatientIntake() {
     if (!canAdvance() || busy) return;
     setError(null);
 
-    if (step === "language") return setStep("id-scan");
-    if (step === "id-scan") return setStep("welcome");
-    if (step === "welcome") return setStep("medical");
-    if (step === "medical") return setStep("insurance");
-    if (step === "insurance") return setStep("record");
+    if (step !== "record" && step !== "followups") {
+      return setStep(stepOrder[stepOrder.indexOf(step) + 1]);
+    }
 
     if (step === "record") {
       setBusy(true);
@@ -336,7 +340,7 @@ export default function PatientIntake() {
         <LanguageGate
           selected={preferredLanguage}
           onSelect={setPreferredLanguage}
-          onContinue={() => setStep("id-scan")}
+          onContinue={() => setStep(stepOrder[1])}
         />
       </div>
     );
@@ -458,6 +462,7 @@ export default function PatientIntake() {
                     {t("welcome_subtitle", preferredLanguage)}
                   </p>
                 </div>
+                {publicDemo && <PublicDemoNotice language={preferredLanguage} />}
                 <div>
                   <label className="text-sm font-semibold block mb-2" htmlFor="name">
                     {t("first_name_label", preferredLanguage)}
@@ -620,7 +625,7 @@ export default function PatientIntake() {
                   </div>
                 )}
 
-                <PhotoCapture file={photo} onChange={setPhoto} />
+                {!publicDemo && <PhotoCapture file={photo} onChange={setPhoto} />}
               </>
             )}
 

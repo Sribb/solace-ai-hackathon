@@ -321,6 +321,11 @@ export async function whoami(hospitalId: string): Promise<{
   return data;
 }
 
+/** Public demo only: put the made-up patients back if theirs have expired. */
+export async function refillDemo(hospitalId: string): Promise<void> {
+  await api.post(`/api/${hospitalId}/admin/demo-samples`);
+}
+
 export async function resetDemo(
   hospitalId: string,
 ): Promise<{ deleted_test_patients: string[]; cleared_canonical_patients: string[] }> {

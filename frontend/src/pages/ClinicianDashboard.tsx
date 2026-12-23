@@ -16,6 +16,7 @@ import {
   getPatientDetail,
   listEHRVendors,
   loginClinician,
+  refillDemo,
   requestMagicLink,
   resetDemo,
   type EHRVendorOption,
@@ -52,6 +53,8 @@ export default function ClinicianDashboard() {
   const [devLink, setDevLink] = useState<string | null>(null);
   // PIN sign-in is a demo-only convenience; real tenants use email links.
   const isDemo = hospitalId === "demo";
+  // The public demo has no mail service, so it offers the PIN sign-in alone.
+  const { publicDemo } = getRuntimeConfig();
   // First-run admin setup wizard, gated by the workspace's onboarded flag.
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [statusFilter, setStatusFilter] = useState<"waiting" | "all">("waiting");
@@ -99,6 +102,15 @@ export default function ClinicianDashboard() {
   // The endpoint is throttled at 200 rps and DDB queries are sub-50ms, so this is
   // negligible cost even with 50 concurrent patients in the queue.
   const { patients, loading, error, refetch } = usePollingPatients(hospitalId, authenticated, 4_000, statusFilter);
+
+  useEffect(() => {
+    if (!publicDemo || !isDemo || !authenticated) return;
+    refillDemo(hospitalId)
+      .then(refetch)
+      .catch(() => { /* the board still works, only without sample patients */ });
+    // refetch changes identity on every render; this should run once per sign-in.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [publicDemo, isDemo, authenticated, hospitalId]);
 
   // Detect brand-new patient arrivals between polls → pulse a banner
   useEffect(() => {
@@ -243,12 +255,13 @@ export default function ClinicianDashboard() {
             </div>
             <h1 className="text-2xl font-bold tracking-tight">Sign in</h1>
             <p className="text-[13px] text-text-muted mt-1.5 leading-snug">
-              Enter your work email and we'll send a single-use sign-in link. No password to
-              remember. You can also sign in through your hospital's EHR.
+              {publicDemo
+                ? "Pick a demo clinician and enter the PIN shown below. Every patient on this board is made up."
+                : "Enter your work email and we'll send a single-use sign-in link. No password to remember. You can also sign in through your hospital's EHR."}
             </p>
           </div>
 
-          {magicSent ? (
+          {publicDemo ? null : magicSent ? (
             <div className="rounded-md bg-surface-low ring-1 ring-line px-4 py-3.5 flex flex-col gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-ink">
                 <Mail className="h-4 w-4 text-primary" strokeWidth={1.75} />
@@ -354,13 +367,15 @@ export default function ClinicianDashboard() {
 
           {isDemo && (
             <>
-              <div className="relative flex items-center gap-3 my-1">
-                <div className="flex-1 h-px bg-line" />
-                <span className="text-[10px] uppercase tracking-wider text-text-muted">
-                  or PIN sign-in
-                </span>
-                <div className="flex-1 h-px bg-line" />
-              </div>
+              {!publicDemo && (
+                <div className="relative flex items-center gap-3 my-1">
+                  <div className="flex-1 h-px bg-line" />
+                  <span className="text-[10px] uppercase tracking-wider text-text-muted">
+                    or PIN sign-in
+                  </span>
+                  <div className="flex-1 h-px bg-line" />
+                </div>
+              )}
 
               <label className="flex flex-col gap-1.5 text-[11px] text-text-muted font-semibold uppercase tracking-wider">
                 Name
@@ -398,7 +413,7 @@ export default function ClinicianDashboard() {
                 <div className="-mt-2 text-sm text-error font-medium">{pinError}</div>
               )}
               <div className="-mt-1 rounded-md bg-surface-low ring-1 ring-line px-3 py-2 text-[11px] text-text-muted leading-relaxed">
-                <span className="font-semibold text-ink">Demo access</span> — Dr. Chen 224466 ·
+                <span className="font-semibold text-ink">Demo access:</span> Dr. Chen 224466 ·
                 Dr. Patel 113355 · Dr. Kim 667788
               </div>
               <Button
