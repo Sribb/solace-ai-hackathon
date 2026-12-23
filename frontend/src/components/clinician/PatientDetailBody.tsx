@@ -141,7 +141,7 @@ export function PatientDetailBody({
           <div className="text-xl text-text-muted mx-1">→</div>
           <div className="flex flex-col gap-0.5">
             <div className="text-[10px] uppercase tracking-wider text-text-muted">
-              {detail.refined_esi_level ? "Refined · bedside ML" : "Refined · vitals pending"}
+              {detail.refined_esi_level ? "After vitals" : "After vitals · pending"}
             </div>
             <div className="flex items-baseline gap-2">
               {detail.refined_esi_level ? (
@@ -288,7 +288,13 @@ export function PatientDetailBody({
           detail.refined_esi_level
             ? {
                 esi_level: detail.refined_esi_level,
-                confidence: detail.refined_confidence ?? 0,
+                confidence: detail.refined_confidence ?? null,
+                model_esi_level: detail.refined_model_esi_level ?? null,
+                model_confidence: detail.refined_model_confidence ?? null,
+                raised_by_rules:
+                  detail.refined_model_esi_level != null &&
+                  detail.refined_esi_level < detail.refined_model_esi_level,
+                reasons: detail.refined_reasons ? JSON.parse(detail.refined_reasons) : [],
                 probabilities: detail.refined_probabilities ? JSON.parse(detail.refined_probabilities) : {},
                 conformal_set: detail.refined_conformal_set
                   ? JSON.parse(detail.refined_conformal_set)
@@ -310,6 +316,9 @@ export function PatientDetailBody({
                   refined_conformal_set: JSON.stringify(r.conformal_set),
                   refined_top_features: JSON.stringify(r.top_features),
                   refined_source: r.source,
+                  refined_model_esi_level: r.model_esi_level,
+                  refined_model_confidence: r.model_confidence,
+                  refined_reasons: JSON.stringify(r.reasons ?? []),
                   measured_vitals: d.measured_vitals ?? JSON.stringify(v),
                 }
               : d,

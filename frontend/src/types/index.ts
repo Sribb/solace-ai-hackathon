@@ -142,12 +142,31 @@ export type Vitals = {
   mental_status?: string | null;
   weight_kg?: number | null;
   height_cm?: number | null;
+  on_oxygen?: boolean;
   news2_score?: number | null;
 };
 
-export type RefinedTriage = {
+/** One published limit or red-flag rule that the patient crossed. */
+export type TriageReason = {
   esi_level: number;
-  confidence: number;
+  text: string;
+  source: string;
+  recheck: boolean;
+};
+
+export type RefinedTriage = {
+  /** The level to act on: the most urgent of the model and the safety rules. */
+  esi_level: number;
+  /** Empty when a rule set the level, because the model did not choose it. */
+  confidence: number | null;
+  /** What the model said on its own. Empty when no model ran. */
+  model_esi_level?: number | null;
+  model_confidence?: number | null;
+  raised_by_rules?: boolean;
+  reasons?: TriageReason[];
+  news2?: { score: number; components: Record<string, number>; missing: string[] } | null;
+  age_band?: string;
+  age_assumed?: boolean;
   probabilities: Record<string, number>;
   conformal_set: number[];
   conformal_q_hat: number;
@@ -221,6 +240,9 @@ export type PatientDetail = PatientSummary & {
   refined_top_features?: string | null;
   refined_source?: string | null;
   refined_at?: string | null;
+  refined_model_esi_level?: number | null;
+  refined_model_confidence?: number | null;
+  refined_reasons?: string | null;
   measured_vitals?: string | null;
 };
 

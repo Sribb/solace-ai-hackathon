@@ -164,7 +164,7 @@ export default function PatientPrintView() {
               </tr>
               {detail.refined_esi_level && (
                 <tr>
-                  <td className="font-semibold text-text-muted align-top py-1">Refined ESI (ML)</td>
+                  <td className="font-semibold text-text-muted align-top py-1">ESI after vitals</td>
                   <td className="py-1">
                     <span className="font-bold text-primary">ESI {detail.refined_esi_level}</span>
                     {detail.refined_confidence != null && (

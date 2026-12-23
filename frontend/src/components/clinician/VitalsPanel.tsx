@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Activity, Info, Loader2, Sparkles } from "lucide-react";
 import { refineTriage } from "../../lib/api";
 import type { RefinedTriage, Vitals } from "../../types";
+import { TriageReasons } from "./TriageReasons";
 
 type Props = {
   hospitalId: string;
@@ -24,6 +25,7 @@ const FIELDS: { key: keyof Vitals; label: string; placeholder: string; step?: st
 export function VitalsPanel({ hospitalId, patientId, existing, onRefined }: Props) {
   const [vitals, setVitals] = useState<Vitals>({});
   const [mentalStatus, setMentalStatus] = useState<string>("alert");
+  const [onOxygen, setOnOxygen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<RefinedTriage | null>(existing ?? null);
@@ -37,24 +39,29 @@ export function VitalsPanel({ hospitalId, patientId, existing, onRefined }: Prop
     setLoading(true);
     setError(null);
     try {
-      const payload: Vitals = { ...vitals, mental_status: mentalStatus };
+      const payload: Vitals = { ...vitals, mental_status: mentalStatus, on_oxygen: onOxygen };
       const refined = await refineTriage(hospitalId, patientId, payload);
       setResult(refined);
       onRefined?.(refined, payload);
     } catch (e: any) {
-      setError(e?.response?.data?.detail || "Model unavailable.");
+      setError(
+        e?.response?.status === 422
+          ? "One of these numbers is out of range. Check them and try again."
+          : "Could not update the score. Check the connection and try again."
+      );
     } finally {
       setLoading(false);
     }
   }
 
-  const confidencePct = result ? Math.round(result.confidence * 100) : null;
+  const confidencePct = result?.confidence != null ? Math.round(result.confidence * 100) : null;
+  const hasModel = result != null && Object.keys(result.probabilities).length > 0;
 
   return (
     <div className="rounded-2xl bg-surface-lowest p-5 shadow-ambient">
       <div className="mb-3 flex items-center gap-2 text-sm font-medium text-primary">
         <Activity className="h-4 w-4" />
-        Bedside vitals → ML triage refinement
+        Bedside vitals
       </div>
 
       <div className="grid grid-cols-2 gap-3">
@@ -85,6 +92,15 @@ export function VitalsPanel({ hospitalId, patientId, existing, onRefined }: Prop
             ))}
           </select>
         </label>
+        <label className="col-span-2 flex min-h-[44px] items-center gap-2 text-sm text-primary">
+          <input
+            type="checkbox"
+            checked={onOxygen}
+            onChange={(e) => setOnOxygen(e.target.checked)}
+            className="h-5 w-5 accent-current focus:ring-2 focus:ring-primary/30"
+          />
+          On oxygen now
+        </label>
       </div>
 
       <button
@@ -93,7 +109,7 @@ export function VitalsPanel({ hospitalId, patientId, existing, onRefined }: Prop
         className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-md bg-gradient-to-r from-primary to-secondary px-4 py-2.5 text-sm font-medium text-white transition hover:brightness-110 disabled:opacity-60"
       >
         {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-        {loading ? "Running ensemble…" : "Refine triage"}
+        {loading ? "Scoring…" : "Update score"}
       </button>
 
       {error && <p className="mt-3 text-xs text-[#BA1A1A]">{error}</p>}
@@ -105,19 +121,29 @@ export function VitalsPanel({ hospitalId, patientId, existing, onRefined }: Prop
               ESI {result.esi_level}
             </div>
             <div className="text-sm text-secondary">
-              {confidencePct}% confident · conformal set{" "}
-              <span className="font-mono text-primary">
-                {"{" + result.conformal_set.join(",") + "}"}
-              </span>
+              {confidencePct != null ? (
+                <>
+                  Model is {confidencePct}% sure · likely range{" "}
+                  <span className="font-mono text-primary">
+                    {"{" + result.conformal_set.join(",") + "}"}
+                  </span>
+                </>
+              ) : (
+                "Set by a safety rule"
+              )}
             </div>
           </div>
 
-          <div>
-            <div className="mb-1 text-xs uppercase tracking-wider text-secondary">Probabilities</div>
+          <TriageReasons result={result} />
+
+          {hasModel && <div>
+            <div className="mb-1 text-xs uppercase tracking-wider text-secondary">
+              {result.raised_by_rules ? "What the model alone thought" : "Probabilities"}
+            </div>
             <div className="grid grid-cols-5 gap-1">
               {[1, 2, 3, 4, 5].map((esi) => {
                 const p = result.probabilities[String(esi)] ?? 0;
-                const active = esi === result.esi_level;
+                const active = esi === (result.model_esi_level ?? result.esi_level);
                 return (
                   <div
                     key={esi}
@@ -131,7 +157,7 @@ export function VitalsPanel({ hospitalId, patientId, existing, onRefined }: Prop
                 );
               })}
             </div>
-          </div>
+          </div>}
 
           {result.top_features.length > 0 && (() => {
             const maxAbs = Math.max(
@@ -140,7 +166,7 @@ export function VitalsPanel({ hospitalId, patientId, existing, onRefined }: Prop
             return (
               <div>
                 <div className="mb-2 text-xs uppercase tracking-wider text-secondary">
-                  SHAP feature contributions · why ESI {result.esi_level}
+                  What moved the model · why it said ESI {result.model_esi_level ?? result.esi_level}
                 </div>
                 <ul className="space-y-1.5">
                   {result.top_features.slice(0, 5).map((f) => {
@@ -177,13 +203,13 @@ export function VitalsPanel({ hospitalId, patientId, existing, onRefined }: Prop
                   })}
                 </ul>
                 <div className="mt-1 text-[10px] text-secondary/70 font-mono">
-                  + pushes toward ESI {result.esi_level} · − pushes away
+                  + pushes toward ESI {result.model_esi_level ?? result.esi_level} · − pushes away
                 </div>
               </div>
             );
           })()}
 
-          <details className="group rounded-lg bg-surface-low/50 p-3">
+          {hasModel && <details className="group rounded-lg bg-surface-low/50 p-3">
             <summary className="cursor-pointer list-none flex items-center gap-2 text-[11px] font-semibold text-primary uppercase tracking-wider">
               <Info className="h-3 w-3" />
               Model card · tap for the honest caveats
@@ -213,7 +239,7 @@ export function VitalsPanel({ hospitalId, patientId, existing, onRefined }: Prop
                 {result.conformal_q_hat.toFixed(4)} · noise-perturbed calibration, 90% coverage
               </div>
             </div>
-          </details>
+          </details>}
         </div>
       )}
     </div>
