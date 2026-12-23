@@ -78,6 +78,7 @@ def refine_triage(
         "refined_reasons": json.dumps(result["reasons"]),
         "refined_at": _now_iso(),
         "measured_vitals": json.dumps(measured),
+        "risk_scores": json.dumps(bedside.risk_scores(patient, measured)),
     }
     storage.update_patient(patient_id, updates)
     _record(patient, measured, model, result)

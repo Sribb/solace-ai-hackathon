@@ -12,6 +12,7 @@ from decimal import Decimal
 from typing import Any
 
 from db import shared_store
+from lib.acuity import current_esi
 from lib.config import settings
 
 log = logging.getLogger(__name__)
@@ -161,7 +162,7 @@ def list_patients_for_hospital(hospital_id: str, status: str | None = None) -> l
         rows = shared_store.in_group("patient", hospital_id)
     if status and status != "all":
         rows = [p for p in rows if p.get("status") == status]
-    rows.sort(key=lambda p: (int(p.get("esi_level", 5)), p.get("created_at", "")))
+    rows.sort(key=lambda p: (current_esi(p, default=5), p.get("created_at", "")))
     return rows
 
 

@@ -26,6 +26,7 @@ from typing import Any
 
 from db import storage
 from lib import claude
+from lib.acuity import current_esi
 from lib.claude import ToolUseBlock
 from lib.config import settings
 from services import drug_interactions, fhir_patient_search, hedis
@@ -76,8 +77,8 @@ def build_context(hospital_id: str, patient_id: str) -> dict[str, Any]:
         "medications": _as_list(info.get("medications") or info.get("meds")),
         "allergies": _as_list(info.get("allergies")),
         "transcript": patient.get("transcript") or "",
-        "vitals": patient.get("vitals") or info.get("vitals") or {},
-        "esi_level": patient.get("esi_level") or patient.get("triage_level"),
+        "vitals": _parse_medical_info(patient.get("measured_vitals")) or patient.get("vitals") or info.get("vitals") or {},
+        "esi_level": current_esi(patient) if patient else None,
     }
     return {
         "hospital_id": hospital_id,

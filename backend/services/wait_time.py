@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from typing import Iterable
 
+from lib.acuity import current_esi
+
 _BASE_MINUTES = {1: 0, 2: 10, 3: 30, 4: 60, 5: 90}
 _SERVICE_MINUTES = {1: 15, 2: 20, 3: 25, 4: 15, 5: 10}
 
@@ -65,15 +67,15 @@ def estimate_breakdown(
     ahead = [
         p for p in queue_list
         if p.get("status") == "waiting"
-        and isinstance(p.get("esi_level"), int)
-        and p["esi_level"] <= patient_esi
+        and p.get("esi_level") is not None
+        and current_esi(p) <= patient_esi
     ]
 
     # Per-ESI breakdown of who is ahead.
     per_esi: dict[int, dict] = {}
     raw_queue_minutes = 0
     for p in ahead:
-        esi = int(p["esi_level"])
+        esi = current_esi(p)
         svc = _SERVICE_MINUTES.get(esi, 20)
         raw_queue_minutes += svc
         row = per_esi.setdefault(

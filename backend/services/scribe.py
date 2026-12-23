@@ -151,6 +151,6 @@ async def generate_clinical_note_async(
 
 def _fallback(transcript: str) -> str:
     return (
-        "CC: not available\n"
-        f"HPI: {transcript[:200].strip() if transcript else 'no transcript available'}"
+        "Not summarised. In the patient's words: "
+        f"{transcript[:200].strip() if transcript else 'nothing recorded'}"
     )

@@ -246,6 +246,31 @@ def check_vitals(vitals: dict, *, months: float | None = None, year_only: bool =
     return sorted(out, key=lambda f: f.esi_level)
 
 
+def risk_scores(patient: dict, vitals: dict) -> dict[str, float | int | None] | None:
+    """The bedside scores a clinician expects to see, from what was measured.
+
+    None as a whole when nothing was measured or the patient is a child, because
+    every one of these is an adult score. None for a single score when a reading
+    it needs is missing: a blank is honest and a 0 would say "normal".
+    """
+    if not vitals:
+        return None
+    info = _info(patient)
+    months, _ = _age_months(info, patient.get("transcript") or "")
+    if months is not None and months < _ADULT_MONTHS:
+        return None
+    hr, rr = vitals.get("heart_rate"), vitals.get("respiratory_rate")
+    sbp, temp = vitals.get("systolic_bp"), vitals.get("temperature_c")
+    news2 = news2_for(vitals, months, bool(info.get("pregnant")))
+    return {
+        "news2": news2["score"] if news2 and not news2["missing"] else None,
+        "qsofa": None if sbp is None or rr is None else int(sbp <= 100) + int(rr >= 22) + int(_altered(vitals)),
+        # The fourth SIRS criterion is a white cell count, which needs a lab.
+        "sirs": None if None in (temp, hr, rr) else int(temp > 38 or temp < 36) + int(hr > 90) + int(rr > 20),
+        "shock_index": None if hr is None or not sbp else round(hr / sbp, 2),
+    }
+
+
 def _intake_floor(patient: dict) -> list[Finding]:
     """Red flags already raised at check-in. Kept because the translation they
     may have come from is not stored, so they cannot always be found again."""

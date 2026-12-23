@@ -22,7 +22,7 @@ REFINED_FIELDS = [
     "refined_esi_level", "refined_confidence", "refined_probabilities",
     "refined_conformal_set", "refined_top_features", "refined_source",
     "refined_at", "measured_vitals", "refined_model_esi_level", "refined_model_confidence",
-    "refined_reasons",
+    "refined_reasons", "risk_scores",
     "patient_education", "patient_education_published_at",
 ]
 

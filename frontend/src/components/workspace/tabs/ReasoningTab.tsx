@@ -73,7 +73,7 @@ export default function ReasoningTab() {
       patient.workup_orders.imaging?.length > 0 ||
       patient.workup_orders.monitoring?.length > 0 ||
       patient.workup_orders.consults?.length > 0);
-  const hasDisposition = !!patient.disposition && !!patient.disposition.disposition;
+  const hasDisposition = !!patient.disposition?.disposition || !!patient.disposition?.on_hold;
 
   async function runReasoning() {
     if (!patient) return;

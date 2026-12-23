@@ -136,7 +136,7 @@ export default function ClinicianDashboard() {
     if (error && /401|unauthorized|expired|incorrect/i.test(error)) {
       clearSession();
       setSession(null);
-      setPinError("Session expired — please sign in again.");
+      setPinError("Session expired. Please sign in again.");
     }
   }, [error]);
 
@@ -618,7 +618,7 @@ export default function ClinicianDashboard() {
         }}
       >
         {/* Summary stat strip — info-dense + scannable. Refresh on every poll. */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-6" data-tour="stat-strip">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 mb-6" data-tour="stat-strip">
           <StatTile
             icon={Activity}
             label="Patients waiting"
@@ -639,7 +639,7 @@ export default function ClinicianDashboard() {
           />
           <StatTile
             icon={ShieldCheck}
-            label="ML-refined"
+            label="Vitals taken"
             value={`${statBar.refinedPct}%`}
             tone="muted"
           />

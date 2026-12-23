@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from db import storage
 from lib import tenancy
+from lib.acuity import current_esi
 from lib.auth import audit, require_clinician
 from services import prescription
 
@@ -87,7 +88,7 @@ def suggest_prescriptions(
     patient = tenancy.require_patient(patient_id, hospital_id)
 
     transcript = patient.get("transcript", "")
-    esi = int(patient.get("esi_level") or 3)
+    esi = current_esi(patient)
     medical_info = _maybe_json(patient.get("medical_info")) or {}
     followup_qa = _maybe_json(patient.get("followup_qa")) or []
     photo_analysis = _maybe_json(patient.get("photo_analysis")) or {}

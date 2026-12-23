@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from db import storage
 from db.constants import STATUS_SEEN, STATUS_WAITING
 from lib import blocklist, quota, tenancy
+from lib.acuity import checkin_esi, current_esi, disposition_after_vitals
 from lib.auth import audit, require_clinician
 
 router = APIRouter()
@@ -91,10 +92,14 @@ def get_patient_detail(
         "workup_orders": _maybe_json(p.get("workup_orders")) or {
             "labs": [], "imaging": [], "monitoring": [], "consults": [], "rationale": ""
         },
-        "disposition": _maybe_json(p.get("disposition")) or {
-            "disposition": "", "level_of_care": "", "expected_los_hours": 0,
-            "rationale": "", "discharge_criteria": [], "return_precautions": []
-        },
+        "disposition": disposition_after_vitals(
+            _maybe_json(p.get("disposition")) or {
+                "disposition": "", "level_of_care": "", "expected_los_hours": 0,
+                "rationale": "", "discharge_criteria": [], "return_precautions": []
+            },
+            checkin_esi=checkin_esi(p), now_esi=current_esi(p),
+        ),
+        "risk_scores": _maybe_json(p.get("risk_scores")),
         "notes": storage.list_notes(patient_id),
         "patient_education": _maybe_json(p.get("patient_education")),
         "patient_education_published_at": p.get("patient_education_published_at"),
@@ -149,7 +154,7 @@ def get_public_patient(
 
     queue = storage.list_patients_for_hospital(hospital_id, status="waiting")
     queue = [q for q in queue if q.get("patient_id") != patient_id]
-    est_minutes = _wt.estimate_minutes(int(p.get("esi_level") or 3), queue)
+    est_minutes = _wt.estimate_minutes(current_esi(p), queue)
     return {
         "patient_id": p["patient_id"],
         "patient_explanation": p.get("patient_explanation", ""),
@@ -214,7 +219,7 @@ def resolve_patient(
                 "id": patient_id,
                 "patient_id": patient_id,
                 "name": p.get("name", ""),
-                "esi_level": p.get("esi_level"),
+                "esi_level": current_esi(p),
                 "seen_by": body.clinician_name.strip(),
             },
             "hospital": {"id": hospital_id},

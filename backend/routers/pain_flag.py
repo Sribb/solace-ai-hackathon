@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from db import storage
 from lib import audit as _audit, tenancy
 from lib import blocklist, quota
+from lib.acuity import current_esi
 from lib.auth import audit, require_clinician
 
 router = APIRouter()
@@ -91,7 +92,7 @@ def flag(
                 "id": body.patient_id,
                 "patient_id": body.patient_id,
                 "name": patient.get("name", ""),
-                "esi_level": patient.get("esi_level"),
+                "esi_level": current_esi(patient),
                 "waited_minutes": waited_minutes,
             },
             "hospital": {"id": hospital_id},

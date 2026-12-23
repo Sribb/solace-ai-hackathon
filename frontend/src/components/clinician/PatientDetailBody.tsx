@@ -104,6 +104,7 @@ export function PatientDetailBody({
   onDetailChange,
   onAfterMarkSeen,
 }: Props) {
+  const scores = detail.risk_scores;
   return (
     <div className="flex flex-col gap-6">
       <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -188,19 +189,32 @@ export function PatientDetailBody({
         </Section>
       )}
 
-      {detail.refined_esi_level && detail.measured_vitals ? (
+      {detail.measured_vitals && !scores ? (
+        <Section title="Risk scores">
+          <div className="bg-surface-lowest rounded-lg p-4 text-[13px] text-text-muted shadow-soft">
+            NEWS2, qSOFA and SIRS are adult scores, so none are shown for a child. The score below uses limits for their age.
+          </div>
+        </Section>
+      ) : scores ? (
         <Section title="Risk scores · from measured vitals">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm">
             {([
-              { k: "qsofa", label: "qSOFA" },
-              { k: "sirs", label: "SIRS" },
-              { k: "shock_index", label: "Shock index" },
-              { k: "cv_risk", label: "CV risk" },
-            ] as const).map(({ k, label }) => (
+              { k: "news2", label: "NEWS2", of: " / 20" },
+              { k: "qsofa", label: "qSOFA", of: " / 3" },
+              { k: "sirs", label: "SIRS (no lab)", of: " / 3" },
+              { k: "shock_index", label: "Shock index", of: "" },
+            ] as const).map(({ k, label, of }) => (
               <div key={k} className="bg-surface-lowest rounded-lg p-3 shadow-soft">
                 <div className="text-[10px] uppercase tracking-wider text-text-muted">{label}</div>
                 <div className="text-lg font-bold tracking-editorial text-ink mt-0.5">
-                  {detail.composites[k] ?? "—"}
+                  {scores[k] == null ? (
+                    <span className="text-[13px] font-normal text-text-muted">Needs more vitals</span>
+                  ) : (
+                    <>
+                      {scores[k]}
+                      <span className="text-[13px] font-normal text-text-muted">{of}</span>
+                    </>
+                  )}
                 </div>
               </div>
             ))}
@@ -228,7 +242,7 @@ export function PatientDetailBody({
 
       {detail.workup_orders && <WorkupPanel orders={detail.workup_orders} />}
 
-      {detail.disposition && detail.disposition.disposition && (
+      {detail.disposition && (detail.disposition.disposition || detail.disposition.on_hold) && (
         <DispositionPanel disposition={detail.disposition} />
       )}
 
@@ -404,7 +418,7 @@ export function PatientDetailBody({
                   : r.reason === "not_configured"
                   ? "Twilio SMS not configured for this hospital."
                   : r.reason === "invalid_number"
-                  ? "Invalid phone number — try again with a valid 10-digit US number."
+                  ? "Invalid phone number. Try again with a valid 10-digit US number."
                   : `Couldn't send: ${r.message || r.reason}`,
               );
             }}

@@ -207,6 +207,8 @@ export type Disposition = {
   rationale: string;
   discharge_criteria: string[];
   return_precautions: string[];
+  /** Set when bedside vitals overtook a discharge drafted at check-in. */
+  on_hold?: string;
 };
 
 export type PatientDetail = PatientSummary & {
@@ -220,6 +222,8 @@ export type PatientDetail = PatientSummary & {
   triage_source: string | null;
   clinical_flags: string[];
   composites: { qsofa?: number; sirs?: number; shock_index?: number; cv_risk?: number };
+  /** From measured vitals. null: nothing measured, or a child (these are adult scores). */
+  risk_scores: Record<"news2" | "qsofa" | "sirs" | "shock_index", number | null> | null;
   triage_recommendation: string;
   probabilities: number[];
   medical_info: MedicalInfo | null;

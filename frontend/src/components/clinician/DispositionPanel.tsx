@@ -1,4 +1,4 @@
-import { ArrowRight, Clock, Home, Hospital, MoveUp, Eye } from "lucide-react";
+import { ArrowRight, Clock, Home, Hospital, MoveUp, Eye, ShieldAlert } from "lucide-react";
 import type { Disposition } from "../../types";
 
 type Props = {
@@ -21,6 +21,22 @@ function dispoBadge(value: Disposition["disposition"]) {
 }
 
 export function DispositionPanel({ disposition }: Props) {
+  if (disposition?.on_hold) {
+    return (
+      <section>
+        <div className="text-[11px] uppercase tracking-[0.14em] text-text-muted font-semibold mb-2">
+          Suggested disposition
+        </div>
+        <div className="rounded-lg p-4 bg-error/5 flex items-start gap-2.5">
+          <ShieldAlert size={16} className="text-error shrink-0 mt-0.5" />
+          <div>
+            <p className="text-[14px] font-semibold text-ink">On hold. Decide at the bedside.</p>
+            <p className="text-[13px] leading-relaxed text-ink mt-1">{disposition.on_hold}</p>
+          </div>
+        </div>
+      </section>
+    );
+  }
   if (!disposition || !disposition.disposition) return null;
 
   const badge = dispoBadge(disposition.disposition);
@@ -28,7 +44,7 @@ export function DispositionPanel({ disposition }: Props) {
   return (
     <section>
       <div className="text-[11px] uppercase tracking-[0.14em] text-text-muted font-semibold mb-2">
-        Recommended disposition (AI draft)
+        {disposition.rationale ? "Recommended disposition (AI draft)" : "Suggested disposition · from the ESI level only"}
       </div>
       <div className="bg-surface-lowest rounded-lg p-4 shadow-soft flex flex-col gap-3">
         <div className="flex items-center gap-3 flex-wrap">

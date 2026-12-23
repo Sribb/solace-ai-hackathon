@@ -3,6 +3,7 @@ HEDIS care-gap surfacing, SDoH PRAPARE screener, FHIR write-back, governance.
 """
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -127,6 +128,28 @@ def no_show_reminder_plan(
 
 
 # ---- HEDIS care gaps -----------------------------------------------------------
+def _for_hedis(patient: dict[str, Any]) -> dict[str, Any]:
+    """The stored patient in the shape hedis.evaluate reads.
+
+    Check-in keeps age, sex and conditions inside `medical_info`. Passing the row
+    as it is made everyone age 0 with no history, and the screen answered "all
+    measures current" for every patient.
+    """
+    info = patient.get("medical_info") or {}
+    if isinstance(info, str):
+        try:
+            info = json.loads(info)
+        except ValueError:
+            info = {}
+    conditions = [c for c in (info.get("conditions") or []) if str(c).strip().lower() != "none"]
+    return {
+        **patient,
+        "age": patient.get("age") or info.get("age"),
+        "sex": patient.get("sex") or info.get("sex"),
+        "history": {"conditions": conditions, **(patient.get("history") or {})},
+    }
+
+
 @router.get("/care-gaps/{patient_id}")
 def care_gaps(
     hospital_id: str = Path(...),
@@ -136,7 +159,7 @@ def care_gaps(
     audit(caller, "care_gaps.view", patient_id=patient_id)
     p = tenancy.require_patient(patient_id, hospital_id)
     try:
-        return {"gaps": hedis.evaluate(p)}
+        return {"gaps": hedis.evaluate(_for_hedis(p))}
     except (KeyError, ValueError, TypeError) as e:
         raise HTTPException(status_code=400, detail=f"could not evaluate care gaps: {e}")
 
@@ -169,7 +192,7 @@ def care_gaps_sidebar(
     audit(caller, "care_gaps.sidebar", patient_id=patient_id)
     p = tenancy.require_patient(patient_id, hospital_id)
     try:
-        return hedis.encounter_sidebar(p, limit=limit)
+        return hedis.encounter_sidebar(_for_hedis(p), limit=limit)
     except (KeyError, ValueError, TypeError) as e:
         raise HTTPException(status_code=400, detail=f"could not build care-gap sidebar: {e}")
 
