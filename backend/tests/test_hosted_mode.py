@@ -263,8 +263,13 @@ def test_a_sign_in_link_never_reaches_the_logs(hosted, caplog):
     assert "token=abc" not in caplog.text and "a@example.org" not in caplog.text
 
 
-def test_no_hospital_record_system_is_offered(client):
-    assert client.get("/api/auth/ehr/vendors").json() == {"vendors": []}
+def test_the_public_demo_only_connects_to_test_systems(client):
+    """Its records sit in a shared cache, so a real hospital's patients must never reach it."""
+    assert client.get("/api/auth/ehr/vendors").json()["tests_only"] is True
+    real = client.get("/api/auth/ehr/places", params={"q": "mayo clinic", "vendor": "epic"}).json()["places"][0]
+    r = client.post("/api/auth/ehr/start", json={
+        "hospital_id": "demo", "url": real["url"], "challenge": "a" * 43, "return_to": "http://localhost:5173/ehr/callback"})
+    assert r.status_code == 403 and "public demo" in r.json()["detail"]
 
 
 def test_health_says_what_is_behind_the_demo(client):

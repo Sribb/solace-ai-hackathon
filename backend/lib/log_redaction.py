@@ -25,6 +25,12 @@ _BEARER_RX = re.compile(r"Bearer\s+[A-Za-z0-9._\-]+", re.IGNORECASE)
 _NONCE_RX = re.compile(r"(intake_token[=:]\s*)[A-Za-z0-9_\-]{20,}")
 
 
+def _clean(text: str) -> str:
+    text = _UUID_RX.sub("[PID]", text)
+    text = _BEARER_RX.sub("Bearer [REDACTED]", text)
+    return _NONCE_RX.sub(r"\1[REDACTED]", text)
+
+
 class RedactPatientUUIDsFilter(logging.Filter):
     """Rewrite `msg`/`args` of every log record to redact UUIDs + bearer tokens."""
 
@@ -35,12 +41,16 @@ class RedactPatientUUIDsFilter(logging.Filter):
         except Exception:
             return True
 
-        if not any(rx.search(msg) for rx in (_UUID_RX, _BEARER_RX, _NONCE_RX)):
+        cleaned = _clean(msg)
+        if cleaned == msg:
             return True
 
-        cleaned = _UUID_RX.sub("[PID]", msg)
-        cleaned = _BEARER_RX.sub("Bearer [REDACTED]", cleaned)
-        cleaned = _NONCE_RX.sub(r"\1[REDACTED]", cleaned)
+        # uvicorn's access formatter unpacks these five args itself, so emptying them
+        # raised inside logging and lost the line. Redact them in place instead.
+        if record.name == "uvicorn.access" and isinstance(record.args, tuple) and len(record.args) == 5:
+            record.args = tuple(_clean(a) if isinstance(a, str) else a for a in record.args)
+            return True
+
         # Replace the record's msg + clear args so downstream formatting is a no-op
         record.msg = cleaned
         record.args = ()

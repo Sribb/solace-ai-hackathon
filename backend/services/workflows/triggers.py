@@ -1,145 +1,79 @@
-"""Available workflow triggers.
+"""The events a workflow can wait for.
 
-Each trigger is a string event name that route handlers `fire()` with a
-context dict. The frontend reads this registry to populate the trigger
-dropdown so admins only see real options.
-
-PHI safety: every `sample_context` here is deliberately PHI-free. It uses
-opaque ids, hashes, ESI levels, languages and counts only — never names,
-phones, emails, DOB, addresses or transcripts. The live engine additionally
-runs `phi.sanitize_context()` on the real event context before dispatch, so a
-trigger payload can never carry a Safe Harbor identifier into an action.
+Each has blanks: words in square brackets, such as [level], that get filled in when it
+runs. They are worked out from the event after phi.py has cleaned it, so a blank can never
+hold a name or a phone number.
 """
 from __future__ import annotations
 
+import os
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
+
+from lib.config import settings
+from lib.languages import LANG_NAME
+
+
+@dataclass(frozen=True)
+class Blank:
+    name: str                          # typed as [name]
+    fill: Callable[[dict], Any]
+    sample: str
 
 
 @dataclass(frozen=True)
 class TriggerDef:
-    name: str               # canonical event id, e.g. "patient.checked_in"
-    label: str              # human display
-    description: str        # tooltip / explainer
-    sample_context: dict    # so admins know which {{vars}} are available
+    name: str                          # event id, e.g. "patient.checked_in"
+    label: str
+    blanks: tuple[Blank, ...]
+    has_chart: bool = True             # a booking happens before there is a chart
+    sample_level: int | None = 2
 
 
-# Order = display order on the form.
+def _site() -> str:
+    """Where this app is on the web, or "" when nobody has said."""
+    if settings.app_base_url:
+        return settings.app_base_url.rstrip("/")
+    host = os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "")
+    return f"https://{host}" if host else ""
+
+
+def _part(event: dict, group: str, key: str) -> Any:
+    return (event.get(group) or {}).get(key)
+
+
+def _chart_link(event: dict) -> str:
+    site, hospital, patient = _site(), _part(event, "hospital", "id"), _part(event, "patient", "id")
+    return f"{site}/{hospital}/clinician/patient/{patient}" if site and hospital and patient else ""
+
+
+def _language(event: dict) -> str:
+    code = str(_part(event, "patient", "language") or "en")
+    return LANG_NAME.get(code, code)
+
+
+_LEVEL = Blank("level", lambda e: _part(e, "patient", "esi_level"), "2")
+_LINK = Blank("chart link", _chart_link, "https://your-site/clinician/patient/123")
+
+# Order = order in the menu.
 TRIGGERS: list[TriggerDef] = [
-    TriggerDef(
-        name="patient.checked_in",
-        label="Patient checks in",
-        description="Fires after a patient submits the intake form (provisional ESI assigned).",
-        sample_context={
-            "patient": {"id": "abc", "esi_level": 3, "language": "en"},
-            "hospital": {"id": "demo", "name": "St. David's Medical Center"},
-        },
-    ),
-    TriggerDef(
-        name="patient.discharged",
-        label="Patient marked seen / discharged",
-        description="Fires when a clinician taps Mark Seen on the dashboard.",
-        sample_context={
-            "patient": {"id": "abc", "esi_level": 3, "seen_by": "Dr. Chen"},
-            "hospital": {"id": "demo", "name": "St. David's Medical Center"},
-        },
-    ),
-    TriggerDef(
-        name="pain.flagged",
-        label="Patient escalates pain",
-        description="Fires the moment a patient taps 'My pain got worse'. Use for paging staff.",
-        sample_context={
-            "patient": {"id": "abc", "esi_level": 3, "waited_minutes": 32},
-            "hospital": {"id": "demo"},
-        },
-    ),
-    TriggerDef(
-        name="appointment.booked",
-        label="Appointment booked",
-        description="Fires when a patient self-schedules a new appointment.",
-        sample_context={
-            "appointment": {
-                "id": "appt-9f2", "confirmation_code": "AB2X7K",
-                "slot_iso": "2026-05-04T14:30:00Z", "reason_short": "follow-up",
-                "patient_id": "abc", "patient_phone_hash": "0177:a1b2c3d4e5f67890",
-            },
-            "hospital": {"id": "demo"},
-        },
-    ),
-    TriggerDef(
-        name="esi.refined",
-        label="Bedside ESI refined",
-        description="Fires after vitals are entered and the ML ensemble updates the ESI.",
-        sample_context={
-            "patient": {"id": "abc", "previous_esi_level": 3, "esi_level": 2},
-            "hospital": {"id": "demo"},
-        },
-    ),
-    TriggerDef(
-        name="encounter.event",
-        label="Encounter event (EHR)",
-        description=(
-            "Fires on an EHR encounter lifecycle event — admit, transfer, "
-            "discharge or status change synced from the connected EHR."
-        ),
-        sample_context={
-            "encounter": {
-                "id": "enc-7c41", "event": "admit", "status": "in-progress",
-                "department": "Emergency", "class": "EMER",
-            },
-            "patient": {"id": "abc", "esi_level": 3},
-            "hospital": {"id": "demo"},
-        },
-    ),
-    TriggerDef(
-        name="result.abnormal",
-        label="Abnormal result posted",
-        description=(
-            "Fires when a lab or imaging result lands flagged abnormal or "
-            "critical. Use to draft a patient message or open a follow-up task."
-        ),
-        sample_context={
-            "result": {
-                "id": "res-3a8e", "kind": "lab", "test_code": "POT",
-                "test_name": "Potassium", "flag": "critical-high",
-                "value_numeric": 6.4, "unit": "mmol/L", "reference_high": 5.2,
-            },
-            "patient": {"id": "abc", "esi_level": 3},
-            "hospital": {"id": "demo"},
-        },
-    ),
-    TriggerDef(
-        name="care_gap.detected",
-        label="Care gap detected",
-        description=(
-            "Fires when a quality-measure scan finds an open care gap "
-            "(overdue screening, missing immunization, uncontrolled metric)."
-        ),
-        sample_context={
-            "care_gap": {
-                "id": "gap-5d12", "measure": "HEDIS-CBP", "category": "screening",
-                "description": "blood-pressure control follow-up overdue",
-                "due_days_overdue": 21, "priority": "medium",
-            },
-            "patient": {"id": "abc"},
-            "hospital": {"id": "demo"},
-        },
-    ),
-    TriggerDef(
-        name="no_show.risk",
-        label="No-show risk predicted",
-        description=(
-            "Fires when the no-show model scores an upcoming appointment as "
-            "high risk. Use to send a reminder or open an outreach task."
-        ),
-        sample_context={
-            "no_show": {
-                "appointment_id": "appt-9f2", "risk_score": 0.82,
-                "risk_band": "high", "slot_iso": "2026-05-20T09:00:00Z",
-            },
-            "patient": {"id": "abc"},
-            "hospital": {"id": "demo"},
-        },
-    ),
+    TriggerDef("patient.checked_in", "A patient checks in",
+               (_LEVEL, Blank("language", _language, "Spanish"), _LINK)),
+    TriggerDef("pain.flagged", "A waiting patient says their pain got worse",
+               (_LEVEL, Blank("minutes waited", lambda e: _part(e, "patient", "waited_minutes"), "32"), _LINK)),
+    TriggerDef("esi.refined", "Vitals show a patient is more urgent",
+               (_LEVEL, Blank("level before", lambda e: _part(e, "patient", "previous_esi_level"), "3"), _LINK)),
+    TriggerDef("result.abnormal", "Someone starts following an abnormal result",
+               (Blank("test", lambda e: _part(e, "result", "test"), "Potassium"),
+                Blank("value", lambda e: _part(e, "result", "value"), "6.4 mmol/L"),
+                Blank("severity", lambda e: _part(e, "result", "severity"), "critical"), _LINK),
+               sample_level=None),
+    TriggerDef("patient.discharged", "A patient is marked as seen",
+               (_LEVEL, Blank("seen by", lambda e: _part(e, "patient", "seen_by"), "Dr. Chen"), _LINK)),
+    TriggerDef("appointment.booked", "Someone books a visit",
+               (Blank("visit time", lambda e: _part(e, "appointment", "slot_label"), "Monday, January 4 at 9:00 AM"),),
+               has_chart=False, sample_level=None),
 ]
 
 
@@ -147,13 +81,26 @@ def by_name(name: str) -> TriggerDef | None:
     return next((t for t in TRIGGERS if t.name == name), None)
 
 
+def _offered(trigger: TriggerDef) -> list[Blank]:
+    return [b for b in trigger.blanks if b is not _LINK or _site()]
+
+
+def blanks_for(event_name: str, event: dict) -> dict[str, str]:
+    """{"level": "2", ...} for a real event that phi.py has already cleaned."""
+    trigger = by_name(event_name)
+    if not trigger:
+        return {}
+    filled = {b.name: b.fill(event) for b in trigger.blanks}
+    return {name: "" if value is None else str(value) for name, value in filled.items()}
+
+
+def samples(trigger: TriggerDef) -> dict[str, str]:
+    return {b.name: b.sample for b in _offered(trigger)}
+
+
 def to_public_list() -> list[dict]:
     return [
-        {
-            "name": t.name,
-            "label": t.label,
-            "description": t.description,
-            "sample_context": t.sample_context,
-        }
+        {"name": t.name, "label": t.label, "has_chart": t.has_chart, "has_level": t.sample_level is not None,
+         "blanks": [b.name for b in _offered(t)]}
         for t in TRIGGERS
     ]

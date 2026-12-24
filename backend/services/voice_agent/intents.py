@@ -7,15 +7,13 @@ feed the result back, and ask Claude for the spoken response).
 from __future__ import annotations
 
 import logging
-import uuid
-from datetime import datetime, timezone
 from typing import Any
 
 from db import storage
 from lib import claude
 from lib.config import settings
-from services import triage as _triage_service
-from services.voice_agent import dialogue
+from services import scheduling, triage as _triage_service, wait_time
+from services.voice_agent import dialogue, scripted
 from services.voice_agent.prompts import (
     EMERGENCY_KEYWORDS,
     EMERGENCY_RESPONSE,
@@ -91,7 +89,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "escalate_911",
-        "description": "True medical emergency — chest pain, stroke, can't breathe, heavy bleeding, unconscious, suicidal. Tells the caller to dial 911 and immediately tries to transfer.",
+        "description": "True medical emergency: chest pain, stroke, can't breathe, heavy bleeding, unconscious, suicidal. Tells the caller to dial 911 and immediately tries to transfer.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -137,7 +135,7 @@ def _do_triage(tool_input: dict[str, Any], call_ctx: dict[str, Any]) -> dict[str
         esi = result.esi_level
     except Exception:
         log.exception("voice triage failed")
-        return {"say": "I want to be careful here — let me transfer you to a nurse who can help.", "escalate": "human"}
+        return {"say": "I want to be careful here: let me transfer you to a nurse who can help.", "escalate": "human"}
 
     if esi <= 2:
         say = (
@@ -166,31 +164,37 @@ def _do_book(tool_input: dict[str, Any], call_ctx: dict[str, Any]) -> dict[str, 
     if not name or not reason:
         return {"say": "Could you give me your full name and the reason for the visit?"}
 
-    confirmation = _generate_confirmation_code()
-    # Hash phone number before storage — raw phone is PHI (HIPAA §164.514)
-    from services.voice_agent.session import hash_phone  # noqa: PLC0415
-
-    appt = {
-        "appointment_id": str(uuid.uuid4()),
-        "hospital_id": call_ctx.get("hospital_id", "demo"),
-        "patient_name": name,
-        "patient_phone_hash": hash_phone(phone),  # hashed, not raw
-        "reason_short": reason,
-        "preferred_window": window,
-        "status": "booked",
-        "confirmation_code": confirmation,
-        "created_via": "voice",
-        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
-    }
+    hospital_id = call_ctx.get("hospital_id", "demo")
+    slot = _slot_for(window, scheduling.open_slots(hospital_id=hospital_id))
+    if slot is None:
+        return {"say": "I don't see an open time this week. Let me get someone who can help.",
+                "escalate": "human", "reason": "No open slots"}
     try:
-        storage.add_appointment(appt)
+        appt = scheduling.book(
+            hospital_id=hospital_id, slot_iso=slot.iso, patient_name=name,
+            patient_phone=phone, reason=reason, channel="voice")
     except Exception:
         log.exception("appointment write failed")
-    spelled = " ".join(list(confirmation))
+        return {"say": "I couldn't save that visit. Let me get someone who can help.",
+                "escalate": "human", "reason": "Booking failed"}
+    spelled = " ".join(appt["confirmation_code"])
     return {
-        "say": f"Booked. Your confirmation code is {spelled}. We'll text the time when it's confirmed. Anything else?",
+        "say": f"You're booked for {slot.label}. Your confirmation code is {spelled}. Anything else?",
         "appointment": appt,
     }
+
+
+def _slot_for(window: str, slots: list[scheduling.Slot]) -> scheduling.Slot | None:
+    """The first open time that fits what the caller asked for, or simply the first one."""
+    w = window.lower()
+    fits = slots
+    for day in ("monday", "tuesday", "wednesday", "thursday", "friday"):
+        if day in w:
+            fits = [s for s in fits if s.label.lower().startswith(day)]
+    if "morning" in w or "afternoon" in w:
+        half = "AM" if "morning" in w else "PM"
+        fits = [s for s in fits if s.label.endswith(half)]
+    return (fits or slots or [None])[0]
 
 
 def _do_cancel(tool_input: dict[str, Any], call_ctx: dict[str, Any]) -> dict[str, Any]:
@@ -212,16 +216,12 @@ def _do_faq(tool_input: dict[str, Any], call_ctx: dict[str, Any]) -> dict[str, A
     if not question:
         return {"say": "What would you like to know?"}
 
-    # Cheap built-in FAQ. Production swaps this for RAG over a per-hospital
-    # knowledge base — ~50 lines, plug in via faq_rag.py later.
-    facts = {
-        "hours": "We're open twenty-four seven for emergencies. Clinic hours are seven AM to seven PM weekdays, nine to three Saturdays.",
-        "address": "Twelve forty-eight Front Street. There's signage from the freeway exit.",
-        "parking": "Free parking in the south garage. Bring your ticket inside for validation.",
-        "billing": "For billing, please call our office at five-five-five, eight one zero zero, weekdays nine to five.",
-        "bring": "Bring a photo ID, your insurance card, a list of current medications, and any recent test results if you have them.",
-        "wait": "Current ER wait is around forty minutes for non-urgent cases. Severe cases are seen first.",
-    }
+    # A hospital's own answers live on its record. The built-in ones describe the demo
+    # hospital only, so nobody else's callers are sent to its address.
+    hospital_id = call_ctx.get("hospital_id", "demo")
+    hospital = storage.get_hospital(hospital_id) or {}
+    facts = dict(hospital.get("faq") or (_DEMO_FAQ if hospital_id == settings.demo_hospital_id else {}))
+    facts["wait"] = _wait_line(hospital_id)
     response = None
     for key, val in facts.items():
         if key in question:
@@ -237,11 +237,21 @@ def _do_faq(tool_input: dict[str, Any], call_ctx: dict[str, Any]) -> dict[str, A
     return {"say": response, "faq_key": [k for k in facts if k in question][:1]}
 
 
-def _generate_confirmation_code() -> str:
-    # 6-letter alphanumeric, no I/O/0/1 (phone-spelling friendly).
-    import secrets
-    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-    return "".join(secrets.choice(alphabet) for _ in range(6))
+_DEMO_FAQ = {
+    "hours": "We're open twenty-four seven for emergencies. Clinic hours are seven AM to seven PM weekdays, nine to three Saturdays.",
+    "address": "Twelve forty-eight Front Street. There's signage from the freeway exit.",
+    "parking": "Free parking in the south garage. Bring your ticket inside for validation.",
+    "billing": "For billing, please call our office at five-five-five, eight one zero zero, weekdays nine to five.",
+    "bring": "Bring a photo ID, your insurance card, a list of current medications, and any recent test results if you have them.",
+}
+
+
+def _wait_line(hospital_id: str) -> str:
+    """The wait from the patients who are really waiting right now."""
+    queue = storage.list_patients_for_hospital(hospital_id, status="waiting")
+    minutes = wait_time.estimate_minutes(4, queue)
+    return (f"Right now a non-urgent visit would wait about {wait_time.format_range(minutes)}. "
+            "Serious cases are seen first.")
 
 
 # --- Claude turn loop ----------------------------------------------------------------
@@ -349,6 +359,9 @@ def _run_claude_turn(
 ) -> dict[str, Any]:
     """The Claude tool-use leg of a turn. Split out of run_turn so the intake
     state machine can short-circuit ahead of it without duplicating this code."""
+    if not claude.available():
+        return scripted.turn(history=history, user_text=user_text, call_ctx=call_ctx, dispatch=dispatch)
+
     hospital = storage.get_hospital(call_ctx.get("hospital_id", "demo")) or {}
     system = SYSTEM_PROMPT.format(hospital_name=hospital.get("name", "the hospital"))
 

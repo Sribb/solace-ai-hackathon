@@ -138,7 +138,7 @@ async def process(
         disposition.generate,
         transcript_text, esi_level, ddx_list, info_dict, None,
     )
-    audio_script = tts.compose_script(patient_explanation, protocol, patient_name=patient_name)
+    audio_script = tts.compose_script(patient_explanation, protocol, patient_name=patient_name, language=language)
     tts_task = asyncio.to_thread(tts.generate_and_upload, audio_script, language, patient_id)
     workup_orders, dispo, audio_url = await asyncio.gather(
         workup_task, disposition_task, tts_task

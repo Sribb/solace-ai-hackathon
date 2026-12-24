@@ -1,91 +1,91 @@
-import { AlertCircle, CheckCircle2, Clock } from "lucide-react";
+import { memo } from "react";
+import { AlertCircle, Check, ChevronRight } from "lucide-react";
 import { motion } from "framer-motion";
 import type { PatientSummary } from "../../types";
+import { formatWait } from "../../lib/constants";
 import { ESIBadge } from "../patient/ESIBadge";
 
 type Props = {
   patient: PatientSummary;
-  onClick: () => void;
-  index?: number;
+  onOpen: (patientId: string) => void;
 };
 
-/** Patient queue card. Refined ESI (post-vitals) takes visual priority over provisional. */
-export function PatientCard({ patient, onClick, index = 0 }: Props) {
-  const flagged = patient.pain_flagged;
+/**
+ * One row on the waiting-room board. The bedside score, once taken, replaces the check-in
+ * one. Rows glide to their new place when the order changes, so a patient moving up is
+ * something you see happen.
+ */
+function PatientCardInner({ patient, onOpen }: Props) {
   const acked =
     !!patient.pain_flag_acknowledged_at &&
     !!patient.pain_flagged_at &&
     patient.pain_flag_acknowledged_at >= patient.pain_flagged_at;
-  const activeFlag = flagged && !acked;
+  const alarm = patient.pain_flagged && !acked;
   const refined = patient.refined_esi_level != null;
-  const displayEsi = (refined ? patient.refined_esi_level : patient.esi_level) as 1 | 2 | 3 | 4 | 5;
-  const displayConf = refined ? patient.refined_confidence ?? null : patient.esi_confidence;
+  const level = (refined ? patient.refined_esi_level : patient.esi_level) as number;
+  const confidence = refined ? patient.refined_confidence ?? null : patient.esi_confidence;
 
   return (
-    <motion.button
-      type="button"
-      onClick={onClick}
-      layout
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -4 }}
-      transition={{ duration: 0.28, ease: [0.2, 0.8, 0.2, 1], delay: Math.min(index * 0.04, 0.24) }}
-      whileHover={{ y: -1 }}
-      whileTap={{ scale: 0.995 }}
-      className={`text-left w-full rounded-lg p-5 shadow-soft hover:shadow-card transition-shadow ${
-        activeFlag
-          ? "bg-error/[0.06] ring-2 ring-error/60 animate-pulse"
-          : flagged
-          ? "bg-error/[0.04]"
-          : "bg-surface-lowest"
-      }`}
-    >
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex flex-col gap-2 min-w-0 flex-1">
-          <div className="flex items-center gap-3 flex-wrap">
-            <span className="font-bold tracking-editorial text-lg truncate">{patient.name}</span>
-            {activeFlag ? (
-              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-white bg-error uppercase tracking-[0.12em] px-1.5 py-0.5 rounded">
-                <AlertCircle size={12} strokeWidth={2.5} />
-                pain alarm
-              </span>
-            ) : flagged ? (
-              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-text-muted uppercase tracking-[0.12em]">
-                <AlertCircle size={12} strokeWidth={2} />
-                pain flagged · ack'd
-              </span>
-            ) : null}
-            {refined ? (
-              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-primary uppercase tracking-[0.12em]">
-                <CheckCircle2 size={11} strokeWidth={2} />
-                refined
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 text-[10px] font-medium text-text-muted uppercase tracking-[0.12em]">
-                <Clock size={11} strokeWidth={1.5} />
-                vitals pending
+    <motion.li layout="position" transition={{ duration: 0.4, ease: [0.191, 0.703, 0.704, 0.952] }}>
+      <button
+        type="button"
+        onClick={() => onOpen(patient.patient_id)}
+        className={`group flex w-full items-center gap-4 rounded-xl px-4 py-3.5 text-left shadow-soft transition-shadow hover:shadow-card sm:px-5 ${
+          alarm ? "bg-error-container ring-1 ring-error/40" : "bg-surface-lowest"
+        }`}
+      >
+        <ESIBadge esiLevel={level} showLabel={false} />
+
+        <span className="min-w-0 flex-1">
+          <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <span className="truncate text-[17px] font-medium tracking-editorial">{patient.name}</span>
+            {alarm && (
+              <span className="tag bg-error text-white">
+                <AlertCircle size={12} strokeWidth={2.25} aria-hidden /> Pain got worse
               </span>
             )}
-          </div>
-          <div className="text-[14px] text-ink line-clamp-3 font-mono leading-relaxed">
-            {patient.clinician_prebrief || <span className="text-text-muted">No pre-brief yet</span>}
-          </div>
-          <div className="text-[11px] text-text-muted font-mono tracking-wide flex items-center gap-3">
-            <span>waited {patient.waited_minutes}m</span>
-            <span aria-hidden>·</span>
-            <span>{patient.language.toUpperCase()}</span>
-            {displayConf != null && (
-              <>
-                <span aria-hidden>·</span>
-                <span title={refined ? "ML-ensemble confidence" : patient.confidence_band || ""}>
-                  conf {displayConf.toFixed(2)}
-                </span>
-              </>
+            {patient.pain_flagged && acked && <span className="tag bg-surface-low text-text-muted">Pain seen to</span>}
+          </span>
+          <span className="mt-0.5 line-clamp-2 text-[15px] leading-snug text-text-muted">
+            {patient.clinician_prebrief || "Summary not ready yet"}
+          </span>
+        </span>
+
+        <span className="hidden w-40 shrink-0 text-[13px] text-text-muted md:block">
+          <span className={`flex items-center gap-1.5 ${refined ? "text-primary" : ""}`}>
+            {refined && <Check size={14} strokeWidth={2.25} aria-hidden />}
+            {refined ? "Vitals taken" : "Needs vitals"}
+          </span>
+          <span className="mt-0.5 block">
+            {patient.language.toUpperCase()}
+            {confidence != null && (
+              <span title={refined ? "How sure the bedside model is" : patient.confidence_band || ""}>
+                , {Math.round(confidence * 100)}% sure
+              </span>
             )}
-          </div>
-        </div>
-        <ESIBadge esiLevel={displayEsi} size="sm" showLabel={false} />
-      </div>
-    </motion.button>
+          </span>
+        </span>
+
+        <span className="shrink-0 text-right">
+          <span className="block text-[17px] font-medium tabular-nums tracking-editorial">
+            {formatWait(patient.waited_minutes)}
+          </span>
+          <span className="block text-[13px] text-text-muted">{patient.status === "seen" ? "seen" : "waiting"}</span>
+        </span>
+        <ChevronRight
+          size={18}
+          className="hidden shrink-0 text-text-muted/60 transition-transform group-hover:translate-x-0.5 sm:block"
+          aria-hidden
+        />
+      </button>
+    </motion.li>
   );
 }
+
+/** Rows only repaint when something about that patient changed. */
+export const PatientCard = memo(
+  PatientCardInner,
+  (a, b) =>
+    a.onOpen === b.onOpen &&
+    (Object.keys(b.patient) as (keyof PatientSummary)[]).every((k) => Object.is(a.patient[k], b.patient[k]))
+);

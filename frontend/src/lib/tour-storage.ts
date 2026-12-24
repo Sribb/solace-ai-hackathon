@@ -55,12 +55,3 @@ export function writeProgress(
 export function isFirstRun(tourId: string, subjectId: string): boolean {
   return readProgress(tourId, subjectId) === null;
 }
-
-/** Clear a single tour's record so it auto-runs again (used by "Restart tour"). */
-export function clearProgress(tourId: string, subjectId: string): void {
-  try {
-    localStorage.removeItem(key(tourId, subjectId));
-  } catch {
-    /* no-op */
-  }
-}

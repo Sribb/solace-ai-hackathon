@@ -141,12 +141,13 @@ def _redact_outbound(system: str, messages: list[dict[str, Any]], purpose: str):
         elif isinstance(content, list):
             new_content = []
             for block in content:
-                # Text blocks only. Redacting a base64 image would corrupt it,
-                # and the ID-scan and insurance-card paths send those.
-                if isinstance(block, dict) and isinstance(block.get("text"), str):
-                    text, hit = redact_pii(block["text"])
+                # Words only: plain text, and what a tool looked up. Redacting a base64
+                # image would corrupt it, and the ID-scan and insurance-card paths send those.
+                key = "content" if isinstance(block, dict) and block.get("type") == "tool_result" else "text"
+                if isinstance(block, dict) and isinstance(block.get(key), str):
+                    text, hit = redact_pii(block[key])
                     fired = fired or hit
-                    new_content.append({**block, "text": text})
+                    new_content.append({**block, key: text})
                 else:
                     new_content.append(block)
         else:

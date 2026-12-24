@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { motion, AnimatePresence } from "framer-motion";
 import {
-  Phone, PhoneCall, PhoneOff, Send, Loader2, ArrowRight,
-  Mic, Volume2, MessageSquare, Sparkles, ShieldCheck, Globe2,
-  AlertOctagon,
+  AlertOctagon, Globe2, Loader2, MessageSquare, Phone, PhoneCall, PhoneOff, Send, Sparkles,
 } from "lucide-react";
 import {
   voiceSimulatorStart,
@@ -13,6 +10,8 @@ import {
   type VoiceTurnResponse,
 } from "../lib/api";
 import { LANGUAGES, type LangCode } from "../lib/i18n";
+import { Logo } from "../components/ui/Logo";
+import { errorText } from "../lib/errors";
 
 type Message = {
   role: "agent" | "caller";
@@ -68,8 +67,8 @@ export default function VoiceAgent() {
       const msg: Message = { role: "agent", text: r.say, audioUrl: r.audio_url };
       setMessages([msg]);
       playAudio(r.audio_url);
-    } catch (e: any) {
-      setError(e?.response?.data?.detail || e?.message || "Failed to start call");
+    } catch (e) {
+      setError(errorText(e, "The call didn't start. Please try again."));
     } finally {
       setBusy(false);
     }
@@ -96,8 +95,8 @@ export default function VoiceAgent() {
         // Conversation ended on the agent side. Lock further input.
         setTimeout(() => endCall(`escalate_${r.escalate}`), 1500);
       }
-    } catch (e: any) {
-      setError(e?.response?.data?.detail || e?.message || "Send failed");
+    } catch (e) {
+      setError(errorText(e, "That didn't send. Please try again."));
     } finally {
       setBusy(false);
     }
@@ -114,66 +113,36 @@ export default function VoiceAgent() {
   }
 
   return (
-    <div
-      className="min-h-screen"
-      style={{
-        background:
-          "radial-gradient(1100px 600px at 20% -10%, rgba(203,227,233,0.30) 0%, transparent 60%), " +
-          "radial-gradient(900px 500px at 100% 110%, rgba(64,99,114,0.12) 0%, transparent 55%), " +
-          "#F8F9F9",
-      }}
-    >
-      <header className="max-w-6xl mx-auto px-6 py-6 flex items-center justify-between">
-        <Link to="/demo" className="flex items-center gap-3">
-          <img src="/solace-logo.png" alt="Solace" className="h-12 w-auto select-none" draggable={false} />
-        </Link>
-        <nav className="flex items-center gap-4 text-sm" aria-label="Primary">
-          <Link to="/demo" className="rounded text-text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors">Patient intake</Link>
-          <Link to="/demo/clinician" className="rounded text-text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 transition-colors">Clinician</Link>
-          <span className="text-primary font-semibold" aria-current="page">Voice agent</span>
-        </nav>
-      </header>
+    <div className="min-h-[100dvh] bg-bed">
+      <div className="aurora rounded-b-[40px]">
+        <header className="mx-auto flex w-full max-w-6xl items-center justify-between gap-4 px-6 py-6">
+          <Link to="/demo" aria-label="Solace home">
+            <Logo size={21} />
+          </Link>
+          <nav className="flex gap-1" aria-label="Primary">
+            <Link to="/demo" className="btn text-white hover:bg-white/10">Patient</Link>
+            <Link to="/demo/clinician" className="btn text-white hover:bg-white/10">Clinician</Link>
+          </nav>
+        </header>
 
-      <main className="max-w-6xl mx-auto px-6 pb-16">
-        <section className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-start">
+        <section className="mx-auto grid w-full max-w-6xl items-center gap-12 px-6 pb-16 pt-10 lg:grid-cols-[1.1fr_1fr] lg:pb-24 lg:pt-16">
           <div>
-            <div className="text-[10px] uppercase tracking-[0.18em] text-primary font-bold mb-3">
-              Voice agent · for hospitals
-            </div>
-            <h1 className="text-4xl sm:text-5xl font-bold tracking-editorial-tight leading-[1.05]">
-              Patients dial in.<br />
-              Solace answers — <span className="text-primary">in their language</span>.
+            <h1 className="text-[46px] font-normal leading-[1] sm:text-[64px] lg:text-[76px]">
+              <span className="block">Patients call.</span> Solace answers in their language.
             </h1>
-            <p className="mt-5 text-lg text-text-muted leading-relaxed max-w-xl">
-              The same Whisper + Claude + ElevenLabs stack that powers waiting-room intake now answers your main line. Triage, scheduling, FAQ, escalation — all 24/7, in 10+ languages, with a real clinician one warm-transfer away.
+            <p className="mt-6 max-w-lg text-lg leading-relaxed text-white/85">
+              It asks what's wrong, books visits and answers common questions, day or night. A person on your team is
+              always one transfer away.
             </p>
-
-            <div className="mt-8 bg-surface-lowest rounded-xl shadow-card p-6 flex flex-col gap-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-[10px] uppercase tracking-wider text-text-muted font-semibold">
-                    Demo hospital line
-                  </div>
-                  <div className="font-mono text-2xl font-bold tracking-editorial mt-0.5">{HOSPITAL_PHONE}</div>
-                </div>
-                <a
-                  href={`tel:${HOSPITAL_PHONE.replace(/[^\d+]/g, "")}`}
-                  aria-label={`Call the demo hospital line at ${HOSPITAL_PHONE}`}
-                  className="inline-flex items-center gap-2 h-11 px-4 rounded-md bg-primary text-white text-sm font-semibold shadow-soft hover:bg-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2 transition-colors"
-                >
-                  <Phone size={16} aria-hidden="true" /> Call now
-                </a>
-              </div>
-              <div className="text-[12px] text-text-muted leading-snug">
-                Provisioned via Twilio Voice (BAA-eligible). Number maps to hospital_id <span className="font-mono">{HOSPITAL_ID}</span>; route additional numbers per facility from the admin console.
-              </div>
-            </div>
-
-            <div className="mt-6 grid grid-cols-2 gap-3">
-              <Stat icon={Globe2}     label="Languages"   value="10+ live" />
-              <Stat icon={ShieldCheck} label="Compliance"  value="HIPAA · BAA-pending" />
-              <Stat icon={Sparkles}    label="Same brain"  value="Whisper · Claude · ElevenLabs" />
-              <Stat icon={Volume2}     label="Cost per call" value="~$0.05–0.10" />
+            <div className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-4">
+              <a
+                href={`tel:${HOSPITAL_PHONE.replace(/[^\d+]/g, "")}`}
+                aria-label={`Call the demo hospital line at ${HOSPITAL_PHONE}`}
+                className="btn btn-lg bg-white text-primary-container hover:bg-primary-fixed"
+              >
+                <Phone size={17} aria-hidden="true" /> Call {HOSPITAL_PHONE}
+              </a>
+              <span className="text-[15px] text-white/85">Or try it right here.</span>
             </div>
           </div>
 
@@ -194,56 +163,56 @@ export default function VoiceAgent() {
             onEnd={() => endCall("ended_by_user")}
           />
         </section>
+      </div>
 
-        <section className="mt-16">
-          <h2 className="text-2xl font-bold tracking-editorial mb-6">How it works</h2>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-            <Step n={1} title="Caller dials in"          body="Twilio routes the call by dialed-number → hospital_id." Icon={PhoneCall} />
-            <Step n={2} title="Agent listens"            body="Twilio <Record> → S3 → Whisper STT in the caller's language." Icon={Mic} />
-            <Step n={3} title="Claude reasons"           body="Tool-using Claude picks: triage, book, FAQ, transfer, or 911." Icon={Sparkles} />
-            <Step n={4} title="ElevenLabs speaks back"  body="Cached MP3 in S3 — repeat phrases cost $0 after first run." Icon={Volume2} />
+      <main className="mx-auto w-full max-w-6xl px-6 pb-20">
+        <section className="pt-20 md:pt-28">
+          <h2 className="text-[34px] font-medium leading-[1.08] md:text-[48px]">What it can do on a call</h2>
+          <div className="slab mt-10 grid gap-2 p-2 md:grid-cols-2">
+            <Capability
+              Icon={Sparkles}
+              title="Sort by need"
+              body="The caller says what's wrong. Solace uses the same scoring as check-in, then says to stay home, book a visit, come in, or call 911."
+            />
+            <Capability
+              Icon={MessageSquare}
+              title="Book visits"
+              body="It finds a time, reads back a code they can write down, and cancels with that code. Phone bookings show up beside web ones."
+            />
+            <Capability
+              Icon={Globe2}
+              title="Answer common questions"
+              body="Hours, address, parking, billing, what to bring and how long the wait is, from your own hospital's answers."
+            />
+            <Capability
+              Icon={AlertOctagon}
+              title="Catch an emergency"
+              body={`Words like "chest pain", "stroke" or "can't breathe" skip the AI. The agent says to dial 911 right away and transfers to a clinician.`}
+            />
           </div>
         </section>
 
-        <section className="mt-12 grid grid-cols-1 md:grid-cols-2 gap-4">
-          <Capability
-            title="Triage on the phone"
-            body="Caller describes symptoms; agent runs the same ESI engine the patient flow uses, then advises stay-home / book-now / come-in / 911. SHAP-explainable, audit-logged."
-            Icon={Sparkles}
-          />
-          <Capability
-            title="Scheduling without humans"
-            body="Books appointments, generates phone-spelled confirmation codes, cancels by code. Voice-booked slots show up next to web-booked ones in the clinician dashboard."
-            Icon={MessageSquare}
-          />
-          <Capability
-            title="Always-on FAQ"
-            body="Hours, address, parking, billing, what to bring, current wait time. Hospital-specific knowledge base, swap to RAG when content scales."
-            Icon={Globe2}
-          />
-          <Capability
-            title="Emergency-aware"
-            body={`Hard-coded triggers ("chest pain", "stroke", "can't breathe", "overdose") bypass Claude entirely — the agent says "dial 911" instantly and warm-transfers to a clinician.`}
-            Icon={AlertOctagon}
-          />
+        <section className="pt-20 md:pt-28">
+          <h2 className="text-[34px] font-medium leading-[1.08] md:text-[48px]">How a call works</h2>
+          <ol className="mt-10 grid gap-x-8 gap-y-10 sm:grid-cols-2 lg:grid-cols-4">
+            <Step n={1} title="They call" body="Twilio matches the number they dialed to your hospital." />
+            <Step n={2} title="It listens" body="Whisper turns speech into text, in the caller's language." />
+            <Step n={3} title="It decides" body="Claude picks the next step: triage, book, answer or transfer." />
+            <Step n={4} title="It speaks" body="ElevenLabs reads the reply out loud. Common lines are saved and reused." />
+          </ol>
         </section>
 
-        <section className="mt-12 bg-surface-lowest rounded-xl p-6 shadow-card">
-          <h3 className="text-lg font-bold tracking-editorial mb-3">Cost engineering</h3>
-          <ul className="text-[14px] leading-relaxed text-ink space-y-2">
-            <li><span className="font-semibold">Same Lambda</span> — no Fargate, no WebSocket. Twilio <span className="font-mono">&lt;Record&gt;</span> pattern keeps the agent on the existing arm64 container.</li>
-            <li><span className="font-semibold">TTS cache by hash</span> — every phrase the agent speaks gets stored in S3 keyed on <span className="font-mono">sha256(voice + lang + text)</span>. Greetings, "anything else?", FAQ canned answers cost $0 after the first generation.</li>
-            <li><span className="font-semibold">Twilio voice</span> $0.0085/min in + $1/mo per number. Whisper $0.006/min. Claude Sonnet ~$0.005-0.015/turn. ElevenLabs cached.</li>
-            <li><span className="font-semibold">PAY_PER_REQUEST DynamoDB</span> — zero idle cost between calls. 90-day TTL on call rows, 30-day on appointments.</li>
-            <li><span className="font-semibold">Per-call envelope</span> roughly <span className="font-mono">$0.05 + $0.015 × minutes</span> — a 4-min call is under nine cents, all-in.</li>
-          </ul>
+        <section className="panel mt-20 p-6 sm:p-8 md:mt-28">
+          <h2 className="text-[24px] font-medium">What a call costs</h2>
+          <p className="mt-2 max-w-2xl text-[17px] leading-relaxed text-text-muted">
+            About 5 cents, plus a cent and a half for each minute. A 4-minute call comes to roughly 11 cents. A phone
+            number is $1 a month, and nothing runs between calls.
+          </p>
         </section>
       </main>
     </div>
   );
 }
-
-// ---------------------------------------------------------------------------------
 
 type SimulatorProps = {
   language: LangCode;
@@ -267,20 +236,17 @@ function Simulator(p: SimulatorProps) {
     ["en", "es", "zh", "vi", "ar", "fr", "pt", "ko", "hi", "ru"].includes(l.code)
   );
   return (
-    <div className="bg-surface-lowest rounded-xl shadow-card overflow-hidden flex flex-col h-[560px]">
-      <div className="px-5 py-3 bg-primary-gradient text-white flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <PhoneCall size={16} />
-          <span className="font-semibold tracking-editorial">In-browser simulator</span>
-        </div>
-        <label className="text-[11px] flex items-center gap-1.5 cursor-pointer">
+    <div className="flex h-[560px] flex-col overflow-hidden rounded-2xl bg-surface-lowest text-ink shadow-lifted">
+      <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
+        <span className="text-[17px] font-medium tracking-editorial">Try a call</span>
+        <label className="flex cursor-pointer items-center gap-2 text-[13px] text-text-muted">
           <input
             type="checkbox"
             checked={p.autoplay}
             onChange={(e) => p.setAutoplay(e.target.checked)}
-            className="h-3 w-3 accent-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+            className="h-4 w-4 accent-primary"
           />
-          autoplay voice
+          Play the voice
         </label>
       </div>
 
@@ -293,18 +259,18 @@ function Simulator(p: SimulatorProps) {
       >
         {!p.callId && p.messages.length === 0 && (
           <div className="flex flex-col items-center justify-center h-full text-center gap-3">
-            <div className="text-text-muted text-sm">No active call.</div>
+            <p className="max-w-[260px] text-[17px] leading-relaxed text-text-muted">Pick a language, start the call, and type what a caller would say.</p>
             <div className="flex flex-col items-center gap-2 w-full max-w-xs">
               <label htmlFor="voice-language" className="sr-only">Caller language</label>
               <select
                 id="voice-language"
                 value={p.language}
                 onChange={(e) => p.setLanguage(e.target.value as LangCode)}
-                className="w-full h-10 px-3 rounded-md bg-surface-low ring-1 ring-line focus-visible:ring-primary focus-visible:ring-2 text-sm outline-none"
+                className="field field-lg w-full"
               >
                 {supportedLangs.map((l) => (
                   <option key={l.code} value={l.code}>
-                    {l.flag}  {l.native} ({l.english})
+                    {l.native === l.english ? l.native : `${l.native} (${l.english})`}
                   </option>
                 ))}
               </select>
@@ -312,39 +278,35 @@ function Simulator(p: SimulatorProps) {
                 type="button"
                 onClick={p.onStart}
                 disabled={p.busy}
-                className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-md bg-primary text-white font-semibold shadow-soft hover:bg-primary-hover disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2 transition-colors"
+                className="btn btn-primary btn-lg w-full"
               >
                 {p.busy ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <PhoneCall size={16} aria-hidden="true" />}
-                Start simulator call
+                Start the call
               </button>
             </div>
           </div>
         )}
 
-        <AnimatePresence initial={false}>
-          {p.messages.map((m, i) => (
-            <motion.div
+                  {p.messages.map((m, i) => (
+            <div
               key={i}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.18 }}
-              className={`flex ${m.role === "caller" ? "justify-end" : "justify-start"}`}
+              className={`flex animate-rise ${m.role === "caller" ? "justify-end" : "justify-start"}`}
             >
               <div
-                className={`max-w-[78%] px-3.5 py-2 rounded-2xl text-[14px] leading-snug ${
+                className={`max-w-[78%] rounded-xl px-4 py-2.5 text-[15px] leading-snug ${
                   m.role === "caller"
-                    ? "bg-primary text-white rounded-br-md"
+                    ? "bg-primary text-white rounded-br"
                     : m.escalate === "911"
-                    ? "bg-error text-white rounded-bl-md"
+                    ? "bg-error text-white rounded-bl"
                     : m.escalate === "human"
-                    ? "bg-warning text-white rounded-bl-md"
-                    : "bg-surface-low text-ink rounded-bl-md"
+                    ? "bg-warning text-white rounded-bl"
+                    : "bg-surface-low text-ink rounded-bl"
                 }`}
               >
                 <div>{m.text}</div>
                 {m.tool && (
-                  <div className="mt-1 text-[10px] uppercase tracking-wider opacity-70">
-                    tool · {m.tool}
+                  <div className="mt-1 text-[13px] opacity-80">
+                    Used: {m.tool.replace(/_/g, " ")}
                   </div>
                 )}
                 {m.audioUrl && (
@@ -357,13 +319,12 @@ function Simulator(p: SimulatorProps) {
                   />
                 )}
               </div>
-            </motion.div>
+            </div>
           ))}
-        </AnimatePresence>
       </div>
 
       {p.error && (
-        <div role="alert" className="px-5 py-2 bg-error-container text-error text-xs">{p.error}</div>
+        <div role="alert" className="px-5 py-2 bg-error-container text-error text-[15px]">{p.error}</div>
       )}
 
       {p.callId && (
@@ -377,8 +338,8 @@ function Simulator(p: SimulatorProps) {
             onKeyDown={(e) => {
               if (e.key === "Enter") p.onSend();
             }}
-            placeholder="Type what the caller would say…"
-            className="flex-1 h-10 px-3 rounded-md bg-surface-low ring-1 ring-line focus-visible:ring-primary focus-visible:ring-2 text-sm outline-none"
+            placeholder="What the caller says"
+            className="field flex-1"
             disabled={p.busy}
             autoFocus
           />
@@ -386,7 +347,7 @@ function Simulator(p: SimulatorProps) {
             type="button"
             onClick={p.onSend}
             disabled={p.busy || !p.input.trim()}
-            className="h-10 w-10 inline-flex items-center justify-center rounded-md bg-primary text-white disabled:opacity-50 hover:bg-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2 transition-colors"
+            className="btn btn-primary w-10 px-0"
             aria-label="Send caller message"
           >
             {p.busy ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Send size={16} aria-hidden="true" />}
@@ -395,7 +356,7 @@ function Simulator(p: SimulatorProps) {
             type="button"
             onClick={p.onEnd}
             aria-label="End simulator call"
-            className="h-10 px-3 inline-flex items-center gap-1 rounded-md bg-surface-low text-text-muted hover:text-error text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-error/40 transition-colors"
+            className="btn btn-quiet"
           >
             <PhoneOff size={14} aria-hidden="true" /> End
           </button>
@@ -405,42 +366,22 @@ function Simulator(p: SimulatorProps) {
   );
 }
 
-function Stat({ icon: Icon, label, value }: { icon: typeof Phone; label: string; value: string }) {
+function Step({ n, title, body }: { n: number; title: string; body: string }) {
   return (
-    <div className="bg-surface-lowest rounded-lg p-3 shadow-soft flex items-start gap-3">
-      <div className="h-9 w-9 rounded-md bg-primary-fixed flex items-center justify-center text-primary shrink-0">
-        <Icon size={16} />
-      </div>
-      <div className="min-w-0">
-        <div className="text-[10px] uppercase tracking-wider text-text-muted font-semibold">{label}</div>
-        <div className="text-sm font-semibold tracking-editorial truncate">{value}</div>
-      </div>
-    </div>
-  );
-}
-
-function Step({ n, title, body, Icon }: { n: number; title: string; body: string; Icon: typeof Phone }) {
-  return (
-    <div className="bg-surface-lowest rounded-lg p-4 shadow-soft">
-      <div className="flex items-center gap-2 mb-2">
-        <span className="text-[10px] font-mono text-text-muted">0{n}</span>
-        <Icon size={14} className="text-primary" />
-      </div>
-      <div className="font-semibold tracking-editorial mb-1">{title}</div>
-      <div className="text-[13px] text-text-muted leading-snug">{body}</div>
-      <ArrowRight size={12} className="text-text-muted mt-3" />
-    </div>
+    <li>
+      <span aria-hidden className="text-[40px] font-normal leading-none tracking-editorial text-primary">{n}</span>
+      <h3 className="mt-4 text-[22px] font-medium leading-tight">{title}</h3>
+      <p className="mt-1.5 text-[15px] leading-relaxed text-text-muted">{body}</p>
+    </li>
   );
 }
 
 function Capability({ title, body, Icon }: { title: string; body: string; Icon: typeof Phone }) {
   return (
-    <div className="bg-surface-lowest rounded-lg p-5 shadow-soft">
-      <div className="flex items-center gap-2 mb-2">
-        <Icon size={16} className="text-primary" />
-        <div className="font-semibold tracking-editorial text-[15px]">{title}</div>
-      </div>
-      <div className="text-[13.5px] text-ink leading-relaxed">{body}</div>
+    <div className="panel p-6 sm:p-8">
+      <Icon size={24} strokeWidth={1.5} className="text-primary" aria-hidden />
+      <h3 className="mt-8 text-[24px] font-medium leading-tight">{title}</h3>
+      <p className="mt-2 text-[17px] leading-relaxed text-text-muted">{body}</p>
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
 import { AlertTriangle, ArrowRight, BellOff, Loader2, VolumeX, Volume2 } from "lucide-react";
 import { acknowledgePainFlag } from "../../lib/api";
+import { formatWait } from "../../lib/constants";
 import type { PatientSummary } from "../../types";
 
 type Props = {
@@ -40,6 +40,7 @@ export function PainAlarm({ hospitalId, patients, onOpenPatient, onAfterAck }: P
   const ctxRef = useRef<AudioContext | null>(null);
   const oscRef = useRef<OscillatorNode | null>(null);
   const gainRef = useRef<GainNode | null>(null);
+  const pulseRef = useRef<number>();
   const userPrimedRef = useRef<boolean>(false);
 
   // Mark the audio context as primed after any user gesture — autoplay rules
@@ -77,7 +78,7 @@ export function PainAlarm({ hospitalId, patients, onOpenPatient, onAfterAck }: P
   function startBeep() {
     if (oscRef.current) return; // already running
     try {
-      const ctx = ctxRef.current ?? new (window.AudioContext || (window as any).webkitAudioContext)();
+      const ctx = ctxRef.current ?? new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
       ctxRef.current = ctx;
       if (ctx.state === "suspended") ctx.resume().catch(() => {});
       const osc = ctx.createOscillator();
@@ -92,7 +93,7 @@ export function PainAlarm({ hospitalId, patients, onOpenPatient, onAfterAck }: P
       gainRef.current = gain;
 
       let on = false;
-      const intervalId = window.setInterval(() => {
+      pulseRef.current = window.setInterval(() => {
         if (!gainRef.current || !oscRef.current || !ctxRef.current) return;
         on = !on;
         oscRef.current.frequency.setValueAtTime(on ? 880 : 660, ctxRef.current.currentTime);
@@ -103,8 +104,6 @@ export function PainAlarm({ hospitalId, patients, onOpenPatient, onAfterAck }: P
           ctxRef.current.currentTime + 0.04
         );
       }, 320);
-      // Park the interval handle on the gain node so stopBeep can clear it.
-      (gain as any)._beepInterval = intervalId;
     } catch (e) {
       console.warn("alarm beep failed to start", e);
     }
@@ -112,10 +111,7 @@ export function PainAlarm({ hospitalId, patients, onOpenPatient, onAfterAck }: P
 
   function stopBeep() {
     try {
-      if (gainRef.current) {
-        const id = (gainRef.current as any)._beepInterval;
-        if (id) window.clearInterval(id);
-      }
+      window.clearInterval(pulseRef.current);
       if (oscRef.current) {
         oscRef.current.stop();
         oscRef.current.disconnect();
@@ -147,86 +143,74 @@ export function PainAlarm({ hospitalId, patients, onOpenPatient, onAfterAck }: P
   if (active.length === 0) return null;
 
   return (
-    <AnimatePresence>
-      <motion.div
-        key="pain-alarm"
-        initial={{ y: -32, opacity: 0 }}
-        animate={{ y: 0, opacity: 1 }}
-        exit={{ y: -32, opacity: 0 }}
-        transition={{ duration: 0.28, ease: [0.2, 0.8, 0.2, 1] }}
-        className="sticky top-0 z-40 mb-4"
-      >
-        <div className="rounded-lg bg-error text-white shadow-lifted overflow-hidden ring-2 ring-error/60 animate-pulse">
-          <div className="px-4 py-3 flex items-center gap-3 flex-wrap">
-            <div className="h-9 w-9 rounded-full bg-white/20 flex items-center justify-center shrink-0">
-              <AlertTriangle size={18} />
-            </div>
-            <div className="flex-1 min-w-0">
-              <div className="text-[10px] uppercase tracking-[0.18em] font-bold">
-                Pain alarm
-              </div>
-              <div className="text-sm font-semibold tracking-editorial">
-                {active.length === 1
-                  ? `${active[0].name || active[0].patient_id.slice(0, 8)} reported their pain got worse.`
-                  : `${active.length} patients reported their pain got worse.`}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setMuted((m) => !m)}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-white/15 hover:bg-white/25 text-xs font-medium transition-colors"
-              title={muted ? "Unmute alarm sound" : "Mute alarm sound"}
-            >
-              {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-              {muted ? "Muted" : "Mute"}
-            </button>
-          </div>
-          <div className="bg-white/[0.07] border-t border-white/15">
-            {active.map((p) => {
-              const minutesAgo = p.pain_flagged_at
-                ? Math.max(0, Math.floor((Date.now() - new Date(p.pain_flagged_at).getTime()) / 60000))
-                : 0;
-              const isPending = !!pendingAck[p.patient_id];
-              return (
-                <div
-                  key={p.patient_id}
-                  className="flex items-center gap-3 px-4 py-2.5 border-t border-white/10 first:border-t-0"
+    <section
+      role="alert"
+      aria-label="Pain alarm"
+      className="sticky top-3 z-40 mb-4 animate-rise overflow-hidden rounded-2xl text-white shadow-lifted"
+      style={{ background: "linear-gradient(180deg, #CD0037 0%, #9F182D 100%)" }}
+    >
+      <div className="flex flex-wrap items-center gap-3 px-5 pb-3 pt-4">
+        <AlertTriangle size={20} className="shrink-0" aria-hidden />
+        <h2 className="min-w-0 flex-1 text-[19px] font-medium leading-snug">
+          {active.length === 1
+            ? `${active[0].name || active[0].patient_id.slice(0, 8)} says the pain got worse`
+            : `${active.length} patients say their pain got worse`}
+        </h2>
+        <button
+          type="button"
+          onClick={() => setMuted((m) => !m)}
+          className="btn btn-sm text-white hover:bg-white/10"
+          title={muted ? "Turn the alarm sound on" : "Turn the alarm sound off"}
+        >
+          {muted ? <VolumeX size={15} aria-hidden /> : <Volume2 size={15} aria-hidden />}
+          {muted ? "Sound off" : "Sound on"}
+        </button>
+      </div>
+      <ul className="flex flex-col gap-1.5 px-2 pb-2">
+        {active.map((p) => {
+          const minutesAgo = p.pain_flagged_at
+            ? Math.max(0, Math.floor((Date.now() - new Date(p.pain_flagged_at).getTime()) / 60000))
+            : 0;
+          const isPending = !!pendingAck[p.patient_id];
+          return (
+            <li key={p.patient_id} className="flex items-center gap-2 rounded-lg bg-white/[0.12] p-2 pl-3">
+              <button
+                type="button"
+                onClick={() => onOpenPatient(p.patient_id)}
+                className="group flex min-w-0 flex-1 items-center gap-3 text-left"
+              >
+                <span
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-white text-lg font-semibold text-error"
+                  aria-label={`Priority ${p.refined_esi_level ?? p.esi_level}`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => onOpenPatient(p.patient_id)}
-                    className="flex-1 text-left flex items-center gap-3 min-w-0 hover:bg-white/10 -mx-2 px-2 py-1 rounded-md"
-                  >
-                    <div className="h-7 w-7 rounded-full bg-white/15 flex items-center justify-center text-[11px] font-bold shrink-0">
-                      ESI {p.refined_esi_level ?? p.esi_level}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-sm font-semibold truncate">{p.name || p.patient_id.slice(0, 8)}</div>
-                      <div className="text-[11px] opacity-90 font-mono truncate">
-                        flagged {minutesAgo}m ago · waited {p.waited_minutes}m · {p.language?.toUpperCase()}
-                      </div>
-                    </div>
-                    <ArrowRight size={14} className="opacity-70 shrink-0" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleAcknowledge(p.patient_id)}
-                    disabled={isPending}
-                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-white text-error text-xs font-bold uppercase tracking-wider shadow-soft hover:bg-white/90 disabled:opacity-60"
-                  >
-                    {isPending ? (
-                      <Loader2 size={13} className="animate-spin" />
-                    ) : (
-                      <BellOff size={13} />
-                    )}
-                    Acknowledge
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </motion.div>
-    </AnimatePresence>
+                  {p.refined_esi_level ?? p.esi_level}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[15px] font-medium">{p.name || p.patient_id.slice(0, 8)}</span>
+                  <span className="block truncate text-[13px] text-white/85">
+                    Told us {minutesAgo < 1 ? "just now" : `${formatWait(minutesAgo)} ago`}, waiting{" "}
+                    {formatWait(p.waited_minutes)}
+                  </span>
+                </span>
+                <ArrowRight
+                  size={16}
+                  className="shrink-0 transition-transform group-hover:translate-x-0.5"
+                  aria-hidden
+                />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAcknowledge(p.patient_id)}
+                disabled={isPending}
+                className="btn shrink-0 bg-white text-error hover:bg-error-container"
+              >
+                {isPending ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <BellOff size={15} aria-hidden />}
+                I'm on it
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }

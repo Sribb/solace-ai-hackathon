@@ -16,14 +16,16 @@ import logging
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from db import storage
+from lib.config import settings
 
 log = logging.getLogger(__name__)
 
 
 SLOT_MINUTES = 30
-DAY_START_HOUR = 8       # 8 AM local (UTC for demo simplicity)
+DAY_START_HOUR = 8       # 8 AM on the hospital's own clock
 DAY_END_HOUR = 17        # 5 PM
 LOOKAHEAD_DAYS = 7
 WORKDAYS = {0, 1, 2, 3, 4}  # Mon-Fri
@@ -31,34 +33,47 @@ WORKDAYS = {0, 1, 2, 3, 4}  # Mon-Fri
 
 @dataclass(frozen=True)
 class Slot:
-    iso: str          # "2026-05-04T14:30:00Z"
-    label: str        # "Mon May 5 · 2:30 PM"
+    iso: str          # the exact moment, "2026-05-04T19:30:00Z"
+    label: str        # the same moment at the hospital, "Monday, May 4 at 2:30 PM"
     duration_min: int
 
 
-def open_slots(*, hospital_id: str, days: int = LOOKAHEAD_DAYS) -> list[Slot]:
-    booked_iso = _booked_isos(hospital_id)
+def time_zone_of(hospital_id: str) -> str:
+    """The hospital's time zone name. Visits happen on its clock, not the server's."""
+    name = str((storage.get_hospital(hospital_id) or {}).get("time_zone") or settings.hospital_time_zone)
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        log.warning("unknown hospital time zone %r, using %s", name, settings.hospital_time_zone)
+        return settings.hospital_time_zone
+    return name
+
+
+def label_for(slot_iso: str, hospital_id: str) -> str:
+    """How a person says a slot's time: "Monday, May 4 at 2:30 PM"."""
+    moment = datetime.fromisoformat(slot_iso.replace("Z", "+00:00"))
+    local = moment.astimezone(ZoneInfo(time_zone_of(hospital_id)))
+    return local.strftime("%A, %B %-d at %-I:%M %p")
+
+
+def open_slots(*, hospital_id: str, days: int = LOOKAHEAD_DAYS, now: datetime | None = None) -> list[Slot]:
+    zone = ZoneInfo(time_zone_of(hospital_id))
+    booked = _booked_isos(hospital_id)
+    now = (now or datetime.now(timezone.utc)).astimezone(zone)
+    earliest = now + timedelta(minutes=15)  # nobody can make a visit that already started
     out: list[Slot] = []
-    now = datetime.now(timezone.utc).replace(microsecond=0)
     for day_offset in range(days):
-        day = (now + timedelta(days=day_offset)).date()
+        day = now.date() + timedelta(days=day_offset)
         if day.weekday() not in WORKDAYS:
             continue
-        for hour in range(DAY_START_HOUR, DAY_END_HOUR):
-            for minute in (0, SLOT_MINUTES):
-                slot_dt = datetime(
-                    day.year, day.month, day.day, hour, minute, tzinfo=timezone.utc
-                )
-                if slot_dt < now + timedelta(minutes=15):
-                    continue  # don't surface already-past slots
-                iso = slot_dt.isoformat().replace("+00:00", "Z")
-                if iso in booked_iso:
-                    continue
-                out.append(Slot(
-                    iso=iso,
-                    label=slot_dt.strftime("%a %b %-d · %-I:%M %p UTC"),
-                    duration_min=SLOT_MINUTES,
-                ))
+        for minutes in range(DAY_START_HOUR * 60, DAY_END_HOUR * 60, SLOT_MINUTES):
+            local = datetime(day.year, day.month, day.day, minutes // 60, minutes % 60, tzinfo=zone)
+            if local < earliest:
+                continue
+            iso = local.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+            if iso not in booked:
+                out.append(Slot(iso=iso, label=local.strftime("%A, %B %-d at %-I:%M %p"),
+                                duration_min=SLOT_MINUTES))
     return out
 
 
@@ -74,6 +89,8 @@ def book(*, hospital_id: str, slot_iso: str,
         "appointment_id": secrets.token_urlsafe(12),
         "hospital_id": hospital_id,
         "slot_iso": slot_iso,
+        "slot_label": label_for(slot_iso, hospital_id),
+        "time_zone": time_zone_of(hospital_id),
         "patient_name": patient_name.strip(),
         "patient_phone_hash": hash_phone(patient_phone.strip()),  # hashed, not raw
         "reason_short": reason.strip()[:200],

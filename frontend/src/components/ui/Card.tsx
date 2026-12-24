@@ -5,14 +5,7 @@ type Props = HTMLAttributes<HTMLDivElement> & {
   dense?: boolean;
 };
 
-/** No borders — depth via surface tier + ambient shadow. */
 export function Card({ tone = "lowest", dense, className = "", ...rest }: Props) {
-  const bg =
-    tone === "lowest" ? "bg-surface-lowest" : tone === "low" ? "bg-surface-low" : "bg-surface-high";
-  return (
-    <div
-      className={`${bg} rounded-lg shadow-card ${dense ? "p-4" : "p-6"} ${className}`}
-      {...rest}
-    />
-  );
+  const surface = tone === "lowest" ? "panel" : tone === "low" ? "well" : "rounded-xl bg-surface-high";
+  return <div className={`${surface} ${dense ? "p-4" : "p-5 sm:p-6"} ${className}`} {...rest} />;
 }

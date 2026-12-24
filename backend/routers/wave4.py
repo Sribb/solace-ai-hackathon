@@ -1,6 +1,6 @@
-"""Wave 4 routes — HL7 v2, multi-encounter, fax intake, sepsis bundle, cohort
-export, OCR-to-eligibility, MedicationStatement write, style learning, patient
-portal messaging, nurse triage, TEFCA, telehealth.
+"""Wave 4 routes — HL7 v2, multi-encounter, fax intake, sepsis bundle, patient
+search, OCR-to-eligibility, MedicationStatement write, style learning, nurse
+triage, TEFCA, telehealth. Messages and results have their own routers.
 """
 from __future__ import annotations
 
@@ -9,23 +9,20 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Path, UploadFile
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, Field
 
 from lib import tenancy
 from lib.auth import audit, require_clinician
 from services import (
-    cohort_export,
     discharge_plan,
     early_warning,
     fax_intake,
     fhir_writer,
-    followups,
     hl7_v2,
     insurance_to_eligibility,
-    inbox_drafts,
     multi_encounter,
     nurse_triage,
-    portal_messages,
+    patient_search,
     sepsis_bundle,
     style_learning,
     tefca_qhin,
@@ -77,38 +74,6 @@ def hl7_mdm_render(
     )
     s = hl7_v2.render(msg)
     return {"hl7_message": s, "mllp_frame_b64": base64.b64encode(hl7_v2.to_mllp_frame(s)).decode("ascii")}
-
-
-class Hl7MllpSendBody(Hl7MdmBody):
-    host: str
-    port: int = 6661
-
-
-@router.post("/hl7/mdm/send")
-def hl7_mdm_send(
-    hospital_id: str = Path(...),
-    body: Hl7MllpSendBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "hl7.mdm.send", patient_id=body.mrn)
-    msg = hl7_v2.MdmMessage(
-        note_text=body.note_text,
-        encounter_id=body.encounter_id,
-        receiving_app=body.receiving_app,
-        receiving_facility=body.receiving_facility,
-        note_type_code=body.note_type_code,
-        note_type_display=body.note_type_display,
-        visit_class=body.visit_class,
-        patient=hl7_v2.Patient(mrn=body.mrn, family_name=body.family_name, given_name=body.given_name, dob=body.dob, sex=body.sex),
-        provider=hl7_v2.Provider(npi=body.npi, family_name=body.provider_family, given_name=body.provider_given),
-    )
-    s = hl7_v2.render(msg)
-    try:
-        result = hl7_v2.send_mllp(body.host, body.port, s)
-    except Exception as e:  # noqa: BLE001
-        log.exception("HL7 MLLP send failed: %s", e)
-        raise HTTPException(status_code=502, detail="HL7 MLLP delivery failed")
-    return {"hl7_message": s, "result": result}
 
 
 # ---- Multi-encounter ------------------------------------------------------------
@@ -183,6 +148,7 @@ class SepsisBundleBody(BaseModel):
     fluids_dose_ml_per_kg: float | None = None
     vasopressors_started_iso: str | None = None
     persistent_hypotension_after_fluids: bool = False
+    hypotension: bool = False
     bundle_window_minutes: int = 60
 
 
@@ -216,65 +182,25 @@ def sepsis_bundle_cohort(
         raise HTTPException(status_code=400, detail=f"invalid sepsis cohort input: {e}")
 
 
-# ---- Cohort export --------------------------------------------------------------
-class CohortKickoffBody(BaseModel):
-    fhir_base_url: str = ""
-    group_id: str | None = None
-    types: list[str] | None = None
-    since: str | None = None
-
-
-@router.post("/cohort/export/kickoff")
-def cohort_kickoff(
-    hospital_id: str = Path(...),
-    body: CohortKickoffBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "cohort.export.kickoff")
-    return cohort_export.kick_off(
-        fhir_base_url=body.fhir_base_url,
-        group_id=body.group_id,
-        types=body.types,
-        since=body.since,
-    )
-
-
-@router.get("/cohort/export/poll")
-def cohort_poll(
-    hospital_id: str = Path(...),
-    content_location: str = "",
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "cohort.export.poll")
-    if not content_location:
-        raise HTTPException(status_code=400, detail="content_location is required")
-    try:
-        return cohort_export.poll(content_location)
-    except (KeyError, ValueError, TypeError) as e:
-        raise HTTPException(status_code=400, detail=f"could not poll cohort export: {e}")
-
-
-class CohortQueryBody(BaseModel):
-    condition_icd10: str | None = None
-    lab_loinc_above: tuple[str, float] | None = None
-    age_band: tuple[int, int] | None = None
+# ---- Patient search -------------------------------------------------------------
+class PatientSearchBody(BaseModel):
+    text: str = Field("", max_length=120)
+    age_min: int | None = Field(None, ge=0, le=130)
+    age_max: int | None = Field(None, ge=0, le=130)
+    language: str | None = Field(None, max_length=8)
+    max_esi: int | None = Field(None, ge=1, le=5)
+    include_seen: bool = True
 
 
 @router.post("/cohort/query")
-def cohort_query(
+def patient_search_route(
     hospital_id: str = Path(...),
-    body: CohortQueryBody = ...,
+    body: PatientSearchBody = ...,
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
+    """Search this hospital's own patients. The caller's hospital is checked by the shared tenancy guard."""
     audit(caller, "cohort.query")
-    try:
-        return cohort_export.cohort_query(
-            condition_icd10=body.condition_icd10,
-            lab_loinc_above=body.lab_loinc_above,
-            age_band=body.age_band,
-        )
-    except (KeyError, ValueError, TypeError) as e:
-        raise HTTPException(status_code=400, detail=f"invalid cohort query: {e}")
+    return patient_search.search(hospital_id, **body.model_dump())
 
 
 # ---- Insurance OCR -> eligibility chain -----------------------------------------
@@ -319,7 +245,7 @@ def med_reconciliation_write(
             "subject": {"reference": body.patient_ref},
             "medicationCodeableConcept": {"text": med},
             "dateAsserted": fhir_writer._now_iso(),
-            "note": [{"text": "Reconciled via Solace — confirm before any new prescription."}],
+            "note": [{"text": "Reconciled via Solace, confirm before any new prescription."}],
         }
         try:
             r = fhir_writer.write(resource)
@@ -372,77 +298,6 @@ def style_export_jsonl(
     return {"format": "jsonl", "lines": text.count("\n") + (1 if text else 0), "preview": text[:1000]}
 
 
-# ---- Portal messages -----------------------------------------------------------
-class PortalInboundBody(BaseModel):
-    patient_id: str
-    body: str
-    sender_name: str = "Patient"
-
-
-@router.post("/portal/inbound")
-def portal_inbound(
-    hospital_id: str = Path(...),
-    body: PortalInboundBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "portal.inbound", patient_id=body.patient_id)
-    # SEC-008. patient_id arrives in the body here, so the JWT-versus-path
-    # check never sees it: a clinician uses their own hospital in the path and
-    # any patient id they like in the payload.
-    tenancy.require_patient(body.patient_id, hospital_id)
-    msg = portal_messages.post_inbound(hospital_id=hospital_id, patient_id=body.patient_id, body=body.body, sender_name=body.sender_name)
-    # Auto-attach AI draft for the clinician to review
-    draft = inbox_drafts.draft_reply(body.body, hospital_name="our clinic")
-    portal_messages.attach_ai_draft(msg["id"], draft.get("draft", ""))
-    msg["ai_draft"] = draft.get("draft")
-    msg["ai_draft_red_flags"] = draft.get("red_flags")
-    return msg
-
-
-@router.get("/portal/threads")
-def portal_thread_list(
-    hospital_id: str = Path(...),
-    only_unread: bool = False,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "portal.thread_list")
-    return {"threads": portal_messages.list_threads(hospital_id, only_unread=only_unread)}
-
-
-@router.get("/portal/thread/{thread_key}")
-def portal_thread(
-    hospital_id: str = Path(...),
-    thread_key: str = Path(...),
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "portal.thread_view", patient_id=thread_key)
-    return {"messages": portal_messages.get_thread(thread_key)}
-
-
-class PortalRespondBody(BaseModel):
-    message_id: str
-    body: str
-    ai_draft_status: str = "edited"
-
-
-@router.post("/portal/respond")
-def portal_respond(
-    hospital_id: str = Path(...),
-    body: PortalRespondBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "portal.respond", patient_id=body.message_id)
-    result = portal_messages.respond(
-        body.message_id,
-        clinician_id=caller.get("clinician_id", "unknown"),
-        body=body.body,
-        ai_draft_status=body.ai_draft_status,
-    )
-    if not result:
-        raise HTTPException(status_code=404, detail="message not found")
-    return result
-
-
 # ---- Nurse triage --------------------------------------------------------------
 class NurseTriageBody(BaseModel):
     protocol_key: str
@@ -468,7 +323,7 @@ def nurse_triage_list(
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
     audit(caller, "nurse_triage.list_protocols")
-    return {"protocols": nurse_triage.list_protocols()}
+    return {"protocols": [nurse_triage.interview(key) for key in nurse_triage.list_protocols()]}
 
 
 # ---- TEFCA QHIN ----------------------------------------------------------------
@@ -497,8 +352,10 @@ def tefca_query(
 
 # ---- Telehealth ----------------------------------------------------------------
 class TelehealthBody(BaseModel):
-    model_config = ConfigDict(extra="allow")
-    provider: str  # doxy | zoom | teams | doximity
+    provider: str = Field(..., max_length=20)  # doxy | zoom | teams
+    room: str = Field("", max_length=120)      # Doxy.me room name, or Zoom meeting ID
+    passcode: str = Field("", max_length=60)
+    subject: str = Field("", max_length=120)
 
 
 @router.post("/telehealth/session")
@@ -508,135 +365,10 @@ def telehealth_session(
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
     audit(caller, "telehealth.session")
-    payload = body.model_dump()
-    provider = payload.pop("provider", None)
-    if not provider:
-        raise HTTPException(status_code=400, detail="provider is required")
     try:
-        return telehealth.make_session(provider=provider, **payload)
-    except (KeyError, ValueError, TypeError) as e:
-        raise HTTPException(status_code=400, detail=f"could not create telehealth session: {e}")
-
-
-# ---- Abnormal-result loop closure ----------------------------------------------
-class AbnormalResultsBody(BaseModel):
-    results: list[dict[str, Any]]
-
-
-@router.post("/results/detect-abnormal")
-def results_detect_abnormal(
-    hospital_id: str = Path(...),
-    body: AbnormalResultsBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    """Deterministically pick the abnormal results out of a lab/imaging panel."""
-    audit(caller, "results.detect_abnormal")
-    try:
-        abnormal = followups.detect_abnormal_results(body.results)
-    except (KeyError, ValueError, TypeError) as e:
-        raise HTTPException(status_code=400, detail=f"could not detect abnormal results: {e}")
-    return {"count": len(abnormal), "abnormal_results": abnormal}
-
-
-class ResultsReviewBody(BaseModel):
-    abnormal_results: list[dict[str, Any]]
-    reading_level: str = "standard"
-    language: str = "en"
-
-
-@router.post("/results/review")
-def results_review(
-    hospital_id: str = Path(...),
-    body: ResultsReviewBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    """Draft plain-language patient messages for a batch of abnormal results."""
-    audit(caller, "results.review")
-    try:
-        return followups.review_results(
-            body.abnormal_results,
-            reading_level=body.reading_level,
-            language=body.language,
-        )
-    except (KeyError, ValueError, TypeError) as e:
-        raise HTTPException(status_code=400, detail=f"could not review results: {e}")
-
-
-class ClosureNewBody(BaseModel):
-    patient_id: str
-    result: dict[str, Any]
-    detected_by: str = "system"
-
-
-@router.post("/results/closures")
-def results_closure_new(
-    hospital_id: str = Path(...),
-    body: ClosureNewBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    """Open a fresh loop closure (state 'outstanding') for one abnormal result."""
-    audit(caller, "results.closure_new", patient_id=body.patient_id)
-    # SEC-008. patient_id arrives in the body here, so the JWT-versus-path
-    # check never sees it: a clinician uses their own hospital in the path and
-    # any patient id they like in the payload.
-    tenancy.require_patient(body.patient_id, hospital_id)
-    try:
-        return followups.new_closure(
-            patient_id=body.patient_id,
-            result=body.result,
-            detected_by=body.detected_by,
-        )
-    except (KeyError, ValueError, TypeError) as e:
-        raise HTTPException(status_code=400, detail=f"could not create closure: {e}")
-
-
-class ClosureAdvanceBody(BaseModel):
-    closure: dict[str, Any]
-    to_state: str
-    actor: str = "clinician"
-    note: str = ""
-    patient_message: str | None = None
-
-
-@router.post("/results/closures/advance")
-def results_closure_advance(
-    hospital_id: str = Path(...),
-    body: ClosureAdvanceBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    """Advance a loop closure to a new (forward-only) state. Returns the new
-    closure snapshot the caller persists."""
-    audit(caller, "results.closure_advance", patient_id=str(body.closure.get("closure_id", "")))
-    try:
-        return followups.advance_closure(
-            body.closure,
-            to_state=body.to_state,
-            actor=body.actor,
-            note=body.note,
-            patient_message=body.patient_message,
-        )
-    except followups.ClosureTransitionError as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    except (KeyError, ValueError, TypeError) as e:
-        raise HTTPException(status_code=400, detail=f"could not advance closure: {e}")
-
-
-class ClosureSummaryBody(BaseModel):
-    closures: list[dict[str, Any]]
-
-
-@router.post("/results/closures/summary")
-def results_closure_summary(
-    hospital_id: str = Path(...),
-    body: ClosureSummaryBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    """Roll a list of closures into dashboard counts plus the open work queue."""
-    audit(caller, "results.closure_summary")
-    try:
-        return followups.closure_summary(body.closures)
-    except (KeyError, ValueError, TypeError) as e:
-        raise HTTPException(status_code=400, detail=f"could not summarize closures: {e}")
+        return telehealth.make_link(**body.model_dump())
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 # ---- Bias audits ---------------------------------------------------------------
@@ -694,6 +426,7 @@ def sepsis_bundle_bias_audit(
 
 # ---- Detailed discharge plan ---------------------------------------------------
 class DetailedDischargeBody(BaseModel):
+    patient_id: str = Field("", max_length=64)  # empty when the plan is not for a checked-in patient
     condition: str = ""
     clinician_note: str = ""
     scribe_note: str = ""
@@ -712,10 +445,9 @@ def discharge_detailed_plan(
 ) -> dict[str, Any]:
     """Deep, condition-specific discharge plan with sectioned instructions and
     tiered (911 / ED / call-office) return precautions."""
-    # SEC-008. patient_id arrives in the body, so the JWT-versus-path check
-    # never sees it.
-    tenancy.require_patient(body.patient_id, hospital_id)
-    audit(caller, "discharge.detailed_plan")
+    audit(caller, "discharge.detailed_plan", patient_id=body.patient_id or None)
+    if body.patient_id:
+        tenancy.require_patient(body.patient_id, hospital_id)
     try:
         return discharge_plan.build_detailed_discharge_plan(
             condition=body.condition,
@@ -733,11 +465,14 @@ def discharge_detailed_plan(
 
 # ---- Workup with safety check --------------------------------------------------
 class WorkupSafetyBody(BaseModel):
-    transcript: str
-    esi_level: int
+    transcript: str = Field("", max_length=8000)
+    esi_level: int = Field(3, ge=1, le=5)
     differential: list[dict[str, Any]] = []
     medical_info: dict[str, Any] | None = None
     vitals: dict[str, Any] | None = None
+    # {"labs": [...], "imaging": [...], "monitoring": [...], "consults": [...]}. When
+    # given, these are checked as written and no order set is generated.
+    orders: dict[str, list[str]] | None = None
 
 
 @router.post("/workup/safety-check")
@@ -746,8 +481,10 @@ def workup_safety_check(
     body: WorkupSafetyBody = ...,
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
-    """Generate a workup order set plus a deterministic contraindication pass."""
+    """Check the clinician's own orders, or generate a set and check that."""
     audit(caller, "workup.safety_check")
+    if body.orders is not None:
+        return workup.check_orders(body.orders, body.medical_info)
     try:
         return workup.generate_with_safety_check(
             body.transcript,

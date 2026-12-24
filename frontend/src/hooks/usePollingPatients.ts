@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getPatients } from "../lib/api";
 import type { PatientSummary } from "../types";
+import { errorText } from "../lib/errors";
 
 export function usePollingPatients(
   hospitalId: string,
@@ -11,18 +12,25 @@ export function usePollingPatients(
   const [patients, setPatients] = useState<PatientSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const backoffRef = useRef(1_000);
+  const failuresRef = useRef(0);
+  const lastPayloadRef = useRef("");
 
   const fetchOnce = useCallback(async () => {
     if (!authenticated) return;
     try {
       const { patients } = await getPatients(hospitalId, status);
-      setPatients(patients);
+      // Most polls bring back exactly what is already on screen. Handing React a new
+      // array each time re-rendered the whole board every few seconds for nothing.
+      const payload = JSON.stringify(patients);
+      if (payload !== lastPayloadRef.current) {
+        lastPayloadRef.current = payload;
+        setPatients(patients);
+      }
       setError(null);
-      backoffRef.current = 1_000;
-    } catch (err: any) {
-      const msg = err?.response?.data?.detail || err?.message || "Failed to load patients";
-      setError(msg);
+      failuresRef.current = 0;
+    } catch (err) {
+      failuresRef.current += 1;
+      setError(errorText(err, "We can't load the waiting room right now."));
     } finally {
       setLoading(false);
     }
@@ -35,20 +43,26 @@ export function usePollingPatients(
 
     const loop = async () => {
       if (cancelled) return;
-      if (document.hidden) {
-        timer = window.setTimeout(loop, intervalMs);
-        return;
-      }
-      await fetchOnce();
-      timer = window.setTimeout(loop, error ? Math.min(backoffRef.current *= 2, 30_000) : intervalMs);
+      if (!document.hidden) await fetchOnce();
+      if (cancelled) return;
+      const wait = failuresRef.current ? Math.min(1_000 * 2 ** failuresRef.current, 30_000) : intervalMs;
+      timer = window.setTimeout(loop, wait);
+    };
+    // Coming back to the tab should show the current board, not one up to a poll old.
+    const onVisible = () => {
+      if (document.hidden) return;
+      if (timer) window.clearTimeout(timer);
+      loop();
     };
 
     loop();
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       if (timer) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [authenticated, fetchOnce, intervalMs, error]);
+  }, [authenticated, fetchOnce, intervalMs]);
 
   return { patients, loading, error, refetch: fetchOnce };
 }

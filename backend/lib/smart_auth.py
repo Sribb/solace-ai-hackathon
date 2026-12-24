@@ -180,6 +180,10 @@ def parse_smart_configuration(doc: dict[str, Any]) -> SmartConfiguration:
     )
 
 
+# What we call ourselves. At least one vendor's firewall refuses httpx's own name.
+USER_AGENT = "smart-on-fhir-client/1.0"
+
+
 def discovery_url(fhir_base_url: str) -> str:
     """Build the ``.well-known/smart-configuration`` URL for a FHIR base URL."""
     return fhir_base_url.rstrip("/") + "/.well-known/smart-configuration"
@@ -197,7 +201,7 @@ def fetch_smart_configuration(fhir_base_url: str) -> SmartConfiguration | None:
     url = discovery_url(fhir_base_url)
     try:
         with httpx.Client(timeout=_DISCOVERY_TIMEOUT, follow_redirects=True) as client:
-            resp = client.get(url, headers={"Accept": "application/json"})
+            resp = client.get(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
         if resp.status_code != 200:
             log.info("SMART discovery %s -> %d", url, resp.status_code)
             return None
@@ -392,8 +396,8 @@ def _pem_to_der(pem: str) -> tuple[bytes, str]:
     return base64.b64decode("".join(body)), label
 
 
-def _parse_rsa_private_key(pem: str) -> tuple[int, int]:
-    """Parse an RSA private key PEM. Returns ``(n, d)``.
+def _parse_rsa_key(pem: str) -> tuple[int, int, int]:
+    """Parse an RSA private key PEM. Returns ``(n, e, d)``.
 
     Supports PKCS#1 (``RSA PRIVATE KEY``) and PKCS#8 (``PRIVATE KEY``). EC keys
     (``EC PRIVATE KEY`` / PKCS#8 wrapping an EC key) are rejected with a clear
@@ -425,7 +429,7 @@ def _parse_rsa_private_key(pem: str) -> tuple[int, int]:
         ec_oid = bytes([0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01])
         if ec_oid in algo:
             raise PrivateKeyJwtError(
-                "PKCS#8 key wraps an EC key — unsupported. Use an RSA key (RS384)."
+                "PKCS#8 key wraps an EC key: unsupported. Use an RSA key (RS384)."
             )
         # privateKey OCTET STRING wraps the PKCS#1 RSAPrivateKey.
         tag, inner, _ = _der_read_tlv(outer, idx)
@@ -441,11 +445,26 @@ def _parse_rsa_private_key(pem: str) -> tuple[int, int]:
     idx = 0
     _, idx = _der_int(seq, idx)        # version
     n, idx = _der_int(seq, idx)        # modulus
-    _, idx = _der_int(seq, idx)        # publicExponent
+    e, idx = _der_int(seq, idx)        # publicExponent
     d, idx = _der_int(seq, idx)        # privateExponent
     if n <= 0 or d <= 0:
         raise PrivateKeyJwtError("RSA private key missing modulus/exponent")
+    return n, e, d
+
+
+def _parse_rsa_private_key(pem: str) -> tuple[int, int]:
+    n, _, d = _parse_rsa_key(pem)
     return n, d
+
+
+def public_jwk(pem: str, kid: str | None = None) -> dict[str, str]:
+    """The public half of a signing key, in the form a record system reads it."""
+    n, e, _ = _parse_rsa_key(pem)
+
+    def b64(value: int) -> str:
+        return b64url_encode(value.to_bytes((value.bit_length() + 7) // 8, "big"))
+
+    return {"kty": "RSA", "use": "sig", "alg": "RS384", "kid": kid or "solace", "n": b64(n), "e": b64(e)}
 
 
 def _rsa_sign_rs384(message: bytes, n: int, d: int) -> bytes:
@@ -497,9 +516,7 @@ def build_client_assertion(
     n, d = _parse_rsa_private_key(private_key_pem)
 
     now = int(time.time())
-    header: dict[str, Any] = {"alg": "RS384", "typ": "JWT"}
-    if kid:
-        header["kid"] = kid
+    header: dict[str, Any] = {"alg": "RS384", "typ": "JWT", "kid": kid or "solace"}
     claims = {
         "iss": client_id,
         "sub": client_id,

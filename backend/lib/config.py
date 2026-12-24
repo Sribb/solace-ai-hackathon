@@ -80,6 +80,10 @@ class Settings(BaseSettings):
     demo_hospital_name: str = "Demo Medical Center"
     demo_clinician_pin: str = "123456"
 
+    # Visits are booked on the hospital's clock. A hospital record's own "time_zone"
+    # wins over this default.
+    hospital_time_zone: str = "America/Chicago"
+
     # Magic-link auth + transactional email
     #   app_base_url — where the emailed link points (the frontend origin).
     #     Empty falls back to the request's own origin at send time.

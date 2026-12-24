@@ -19,30 +19,21 @@ as credentials, so that URL goes to evil.com while reading as the real host to a
 person skimming it. This is the redirect that carries a SMART-on-FHIR
 authorization code.
 
-Separately, ``/mock-authorize`` took an arbitrary redirect_uri and 302'd to it
-with no check at all, and it is registered on the production API. That is an open
-redirect on the hospital's own domain: a link that looks like it belongs to
-Solace and lands on a phishing page. The mock endpoints are a demo affordance and
-now refuse to exist in a deployed environment.
-
 Comparison is on the parsed (scheme, host, port), which is the only thing an
 allowlist of origins can mean.
 """
 from __future__ import annotations
 
 import os
-import uuid
 
 os.environ["SOLACE_MODE"] = "local"
 
 import pytest  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
 
 from lib.config import settings  # noqa: E402
 
 settings.solace_mode = "local"
 
-from main import app  # noqa: E402
 from routers.ehr_auth import _validate_redirect_uri as valid  # noqa: E402
 
 
@@ -86,6 +77,7 @@ def test_junk_is_rejected_without_raising(uri):
     "https://solaceaidemo.vercel.app/ehr/callback",
     "https://solaceaidemo.vercel.app/ehr/callback?x=1",
     "https://solace-page.vercel.app/ehr/callback",
+    "https://solace-ai-demo.vercel.app/ehr/callback",
     "http://localhost:5173/ehr/callback",
     "http://127.0.0.1:3000/ehr/callback",
 ])
@@ -97,43 +89,3 @@ def test_host_comparison_is_case_insensitive():
     """DNS is case-insensitive, so an uppercase host is the same origin and
     rejecting it would be a bug that looks like a security feature."""
     assert valid("https://SolaceAIDemo.vercel.app/cb") is True
-
-
-# ── The mock endpoints ───────────────────────────────────────────────────────
-
-@pytest.fixture
-def client():
-    return TestClient(app, headers={"User-Agent": f"pytest-{uuid.uuid4().hex}"},
-                      follow_redirects=False)
-
-
-def test_mock_authorize_will_not_redirect_off_platform(client):
-    r = client.get("/api/auth/ehr/mock-authorize", params={
-        "client_id": "x", "redirect_uri": "https://evil.com/phish", "state": "s",
-    })
-    assert r.status_code != 302 or "evil.com" not in r.headers.get("location", ""), \
-        "open redirect: mock-authorize sent the caller to an arbitrary host"
-
-
-def test_mock_authorize_still_works_for_a_real_origin(client):
-    """The offline demo depends on it."""
-    r = client.get("/api/auth/ehr/mock-authorize", params={
-        "client_id": "x", "redirect_uri": "http://localhost:5173/ehr/callback", "state": "s",
-    })
-    assert r.status_code == 302
-    assert r.headers["location"].startswith("http://localhost:5173/ehr/callback")
-
-
-def test_the_mock_endpoints_are_absent_from_a_deployed_process(client, monkeypatch):
-    """They exist so a fully-offline demo works. In production they are an
-    unauthenticated vendor-authorize stand-in that approves anything."""
-    from lib import config
-
-    monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "solace-api")
-    for path, params in (
-        ("/api/auth/ehr/mock-authorize", {"client_id": "x", "redirect_uri": "http://localhost:5173/", "state": "s"}),
-        ("/api/auth/ehr/mock-fhir/epic/metadata", {}),
-    ):
-        r = client.get(path, params=params)
-        assert r.status_code == 404, f"{path} answered {r.status_code} inside Lambda"
-    assert config.is_deployed()

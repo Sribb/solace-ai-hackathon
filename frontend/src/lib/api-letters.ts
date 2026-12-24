@@ -1,36 +1,51 @@
 import { api } from "./api";
 
-// ============================================================================
-// Letters and patient-education API surface
-// New backend endpoints, relative to /api/{hospitalId}. Kept in its own module
-// so lib/api.ts stays untouched (ARCH-007: still the typed-wrapper convention).
-// ============================================================================
+// Letters, forms and patient handouts.
 
-export type LetterCategory = {
+export type LetterTemplate = {
   key: string;
-  label: string;
+  name: string;
+  audience: string;
+  category: string;
+  category_label: string;
+  slots: string[];
+  required: string[];
+  guidance: string;
 };
 
 export type LetterResult = {
-  template_key: string;
-  template_name: string;
-  category: string;
-  audience: string;
   slots: Record<string, string>;
   rendered: string;
-  complete: boolean;
   missing_required: string[];
-  missing_optional: string[];
   error?: string | null;
 };
 
-export type LetterGenerateRequest = {
-  template_key: string;
-  chart_context?: Record<string, unknown>;
-  slot_overrides?: Record<string, string>;
-};
+export async function listLetterTemplates(hospitalId: string): Promise<LetterTemplate[]> {
+  const { data } = await api.get<{ templates: LetterTemplate[] }>(`/api/${hospitalId}/letters/templates`);
+  return data.templates;
+}
 
-export type EducationHandout = {
+/** Fills the blanks the chart can answer and leaves the rest for the clinician. */
+export async function generateLetter(
+  hospitalId: string,
+  body: { template_key: string; chart_context: Record<string, unknown> },
+): Promise<LetterResult> {
+  const { data } = await api.post<LetterResult>(`/api/${hospitalId}/letters/generate`, body);
+  if (data.error) throw new Error("We couldn't open that letter.");
+  return data;
+}
+
+export async function renderLetter(hospitalId: string, template_key: string, slots: Record<string, string>): Promise<string> {
+  const { data } = await api.post<{ rendered: string }>(`/api/${hospitalId}/letters/render`, { template_key, slots });
+  return data.rendered;
+}
+
+export async function letterPdf(hospitalId: string, template_key: string, slots: Record<string, string>): Promise<Blob> {
+  const { data } = await api.post<Blob>(`/api/${hospitalId}/letters/pdf`, { template_key, slots }, { responseType: "blob" });
+  return data;
+}
+
+export type Handout = {
   condition: string;
   title: string;
   overview: string;
@@ -42,75 +57,18 @@ export type EducationHandout = {
   when_to_seek_care: string;
   follow_up: string;
   closing: string;
+  /** The language the words are really in. Standard sheets are English only. */
+  language: string;
+  /** False when this is a standard sheet and not written for this patient. */
+  ai_generated?: boolean;
+  /** False when we had no sheet for this condition and used the general one. */
+  matched?: boolean;
 };
-
-export type HandoutRequest = {
-  condition: string;
-  patient_context?: Record<string, unknown>;
-  reading_level?: string;
-  patient_language?: string;
-};
-
-// --- Letter templates / categories --------------------------------------------------
-
-export async function getLetterCategories(hospitalId: string): Promise<LetterCategory[]> {
-  const { data } = await api.get<{ categories: LetterCategory[] }>(
-    `/api/${hospitalId}/letters/categories`,
-  );
-  return data.categories || [];
-}
-
-// --- One-click letter generation -----------------------------------------------------
-
-export async function generateLetter(
-  hospitalId: string,
-  body: LetterGenerateRequest,
-): Promise<LetterResult> {
-  const { data } = await api.post<LetterResult>(
-    `/api/${hospitalId}/letters/generate`,
-    body,
-  );
-  return data;
-}
-
-export async function generateLetterBatch(
-  hospitalId: string,
-  requests: LetterGenerateRequest[],
-  chartContext?: Record<string, unknown>,
-): Promise<LetterResult[]> {
-  const { data } = await api.post<{ letters: LetterResult[] }>(
-    `/api/${hospitalId}/letters/batch`,
-    { requests, ...(chartContext ? { chart_context: chartContext } : {}) },
-  );
-  return data.letters || [];
-}
-
-// --- Patient education handouts ------------------------------------------------------
 
 export async function generateHandout(
   hospitalId: string,
-  body: HandoutRequest,
-): Promise<EducationHandout> {
-  const { data } = await api.post<EducationHandout>(
-    `/api/${hospitalId}/education/handout`,
-    body,
-  );
+  body: { condition: string; patient_context?: string; reading_level?: string; patient_language?: string },
+): Promise<Handout> {
+  const { data } = await api.post<Handout>(`/api/${hospitalId}/education/handout`, body);
   return data;
-}
-
-export async function generateHandoutBatch(
-  hospitalId: string,
-  conditions: string[],
-  readingLevel?: string,
-  patientLanguage?: string,
-): Promise<EducationHandout[]> {
-  const { data } = await api.post<{ handouts: EducationHandout[] }>(
-    `/api/${hospitalId}/education/handout-batch`,
-    {
-      conditions,
-      ...(readingLevel ? { reading_level: readingLevel } : {}),
-      ...(patientLanguage ? { patient_language: patientLanguage } : {}),
-    },
-  );
-  return data.handouts || [];
 }

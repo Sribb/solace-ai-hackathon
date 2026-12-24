@@ -52,6 +52,10 @@ LIMITS: dict[str, Limit] = {
     # blunt mailbox-bombing one address); verify is the token-redeem surface.
     "auth.magic_request": Limit("auth.magic_request", per_hour=30),
     "auth.magic_verify":  Limit("auth.magic_verify", per_hour=60),
+    # Signing in through a hospital record system. The search runs as someone types.
+    "ehr.places":        Limit("ehr.places", per_hour=900),
+    "ehr.start":         Limit("ehr.start", per_hour=60),
+    "ehr.finish":        Limit("ehr.finish", per_hour=60),
     "identity.lookup":   Limit("identity.lookup", per_hour=120),
     # Workspace provisioning — unauthenticated onboarding. Tight ceiling
     # blunts slug-squatting / table-flooding while leaving room for a sales
@@ -68,6 +72,9 @@ LIMITS: dict[str, Limit] = {
     # Public patient status page. Polled by the waiting-room screen every few
     # seconds, so the ceiling is high; it exists to bound scraping, not polling.
     "patients.public_view": Limit("patients.public_view", per_hour=3000),
+    # A patient writing to their care team. Each message lands in a clinician's
+    # inbox, so the ceiling protects their attention as much as the server.
+    "patients.message": Limit("patients.message", per_hour=60),
     # Appointment self-service. The confirmation code is six characters from a
     # 32-symbol alphabet, so roughly a billion combinations — safe against a
     # patient mistyping, not against a machine trying codes at speed. These
@@ -206,7 +213,7 @@ def _enforce(action, limit, identity, new_count, units, bucket_end, now, source_
     raise HTTPException(
         status_code=429,
         detail=(
-            f"rate limit: {action} capped at {limit.per_hour}/hour — "
+            f"rate limit: {action} capped at {limit.per_hour}/hour: "
             f"retry in {wait_seconds}s"
         ),
         headers={"Retry-After": str(wait_seconds)},
@@ -233,7 +240,7 @@ def check_audio_duration(
         )
         raise HTTPException(
             status_code=413,
-            detail=f"audio is {round(seconds)}s — cap is {MAX_AUDIO_SECONDS}s",
+            detail=f"audio is {round(seconds)}s: cap is {MAX_AUDIO_SECONDS}s",
         )
     # Charge the identity's audio-seconds quota atomically
     check_and_consume(identity, "audio.seconds", units=int(seconds) or 1, source_ip=source_ip)

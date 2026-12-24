@@ -1,56 +1,46 @@
 import { useEffect, useState } from "react";
-import { Check, AlertCircle } from "lucide-react";
+import { AlertCircle, Check } from "lucide-react";
 import { postPainFlag } from "../../lib/api";
+import type { PatientWords } from "../../lib/patient-words";
 
-type Props = { hospitalId: string; patientId: string };
+const QUIET_FOR = 30_000;
 
-export function PainEscalateButton({ hospitalId, patientId }: Props) {
-  const [sending, setSending] = useState(false);
-  const [sentAt, setSentAt] = useState<number | null>(null);
-  const [cooldownLeft, setCooldownLeft] = useState(0);
+export function PainEscalateButton({ hospitalId, patientId, words }: { hospitalId: string; patientId: string; words: PatientWords }) {
+  const [state, setState] = useState<"ready" | "sending" | "sent" | "failed">("ready");
 
   useEffect(() => {
-    if (!sentAt) return;
-    const tick = () => {
-      const left = Math.max(0, 30 - Math.floor((Date.now() - sentAt) / 1000));
-      setCooldownLeft(left);
-      if (left === 0) setSentAt(null);
-    };
-    tick();
-    const id = window.setInterval(tick, 500);
-    return () => window.clearInterval(id);
-  }, [sentAt]);
+    if (state !== "sent") return;
+    const timer = window.setTimeout(() => setState("ready"), QUIET_FOR);
+    return () => window.clearTimeout(timer);
+  }, [state]);
 
-  const disabled = sending || cooldownLeft > 0;
+  async function send() {
+    setState("sending");
+    try {
+      await postPainFlag(hospitalId, patientId);
+      setState("sent");
+    } catch {
+      setState("failed");
+    }
+  }
 
+  const sent = state === "sent";
   return (
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={async () => {
-        setSending(true);
-        try {
-          await postPainFlag(hospitalId, patientId);
-          setSentAt(Date.now());
-        } catch (e) {
-          console.error("Pain flag failed", e);
-        } finally {
-          setSending(false);
-        }
-      }}
-      className={`w-full h-14 rounded-md font-semibold text-white text-lg transition-all shadow-soft tracking-editorial focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-error/50 focus-visible:ring-offset-2 ${
-        sentAt ? "bg-secondary" : "bg-error hover:brightness-110"
-      } disabled:opacity-75`}
-    >
-      {sentAt ? (
-        <span className="inline-flex items-center gap-2">
-          <Check size={22} /> Clinician notified — stay seated
-        </span>
-      ) : (
-        <span className="inline-flex items-center gap-2">
-          <AlertCircle size={22} /> My pain got worse
-        </span>
+    <div>
+      <button
+        type="button"
+        disabled={sent || state === "sending"}
+        onClick={send}
+        className={`btn h-auto min-h-14 w-full whitespace-normal py-3 text-[17px] ${sent ? "bg-primary-fixed text-primary-container" : "btn-danger"} disabled:opacity-100`}
+      >
+        {sent ? <Check size={19} className="shrink-0" aria-hidden /> : <AlertCircle size={19} className="shrink-0" aria-hidden />}
+        <span aria-live="polite">{sent ? words.pain_sent : words.pain}</span>
+      </button>
+      {state === "failed" && (
+        <p role="alert" className="mt-2 rounded-lg bg-error-container p-4 text-[17px] leading-relaxed text-error">
+          {words.pain_failed}
+        </p>
       )}
-    </button>
+    </div>
   );
 }

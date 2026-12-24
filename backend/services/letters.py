@@ -19,6 +19,7 @@ generate_batch (parallel fan-out).
 """
 from __future__ import annotations
 
+import html
 import io
 import json
 import logging
@@ -28,6 +29,7 @@ from typing import Any
 
 from lib import claude
 from lib.config import settings
+from lib.content_guard import without_names
 
 log = logging.getLogger(__name__)
 
@@ -52,7 +54,7 @@ CATEGORIES: dict[str, str] = {
 TEMPLATES: dict[str, dict[str, Any]] = {
     # ---- Leave & FMLA certification ------------------------------------------------
     "fmla_who_certifies_health_provider": {
-        "name": "FMLA WH-380-E (Health Care Provider Certification — Employee)",
+        "name": "FMLA WH-380-E (Health Care Provider Certification: Employee)",
         "audience": "Employer / DOL",
         "category": "leave_certification",
         "slots": [
@@ -85,7 +87,7 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         ),
     },
     "fmla_who_certifies_family_member": {
-        "name": "FMLA WH-380-F (Health Care Provider Certification — Family Member)",
+        "name": "FMLA WH-380-F (Health Care Provider Certification: Family Member)",
         "audience": "Employer / DOL",
         "category": "leave_certification",
         "slots": [
@@ -637,7 +639,7 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         ),
         "body": (
             "{today}\n\n"
-            "Re: Fitness to Travel — {patient_name}\n"
+            "Re: Fitness to Travel: {patient_name}\n"
             "DOB: {patient_dob}\n\n"
             "Travel dates: {travel_dates}   Destination: {destination}\n\n"
             "Current clinical status: {clinical_status}\n\n"
@@ -824,41 +826,89 @@ Tone: clinical, plain, never use markdown formatting in slot values, no extra co
 Honor the template's guidance: it tells you what each form is for and which facts are appropriate."""
 
 
+def _join(value: Any) -> str:
+    if isinstance(value, (list, tuple)):
+        return ", ".join(str(v) for v in value if str(v).strip() and str(v).strip().lower() != "none")
+    return str(value or "").strip()
+
+
+def slots_from_chart(slot_names: list[str], chart: dict[str, Any]) -> dict[str, str]:
+    """Copy what the chart already says into the blanks that ask for exactly that.
+
+    No AI and no guessing: a blank the chart cannot answer stays blank for the clinician.
+    """
+    def first(*keys: str) -> str:
+        return next((text for k in keys if (text := _join(chart.get(k)))), "")
+
+    allergies, medications = first("allergies"), first("medications")
+    known = {
+        "today": datetime.now(timezone.utc).strftime("%B %d, %Y"),
+        "patient_name": first("patient_name", "name"),
+        "patient_dob": first("patient_dob", "dob"),
+        "provider_name": first("provider_name", "clinician_name"),
+        "referring_provider": first("referring_provider", "provider_name", "clinician_name"),
+        "provider_credentials": first("provider_credentials"),
+        "diagnosis": first("diagnosis"),
+        "icd10": first("icd10", "icd10_codes"),
+        "diagnosis_general": first("diagnosis_general", "diagnosis"),
+        "reason_for_referral": first("reason_for_referral", "diagnosis"),
+        "relevant_history": first("relevant_history", "conditions"),
+        "relevant_meds_allergies": "; ".join(x for x in (
+            f"Medications: {medications}" if medications else "", f"Allergies: {allergies}" if allergies else "") if x),
+        "medications": medications,
+        "exam_date": first("exam_date", "visit_date")[:10],
+        "evaluation_date": first("evaluation_date", "visit_date")[:10],
+    }
+    return {name: known.get(name) or first(name) for name in slot_names}
+
+
+# Who, when and which number. The chart knows these or the clinician types them, so the AI
+# is never asked for them and never sees them.
+_OURS = frozenset((
+    "today", "patient_name", "patient_dob", "employee_name", "provider_name", "referring_provider",
+    "provider_credentials", "provider_signature_date", "exam_date", "evaluation_date", "member_id",
+    "claim_number", "policy_or_claim_number", "license_number", "dea_number", "contact_info",
+))
+_NOT_FOR_AI = _OURS | {"name", "dob", "clinician_name", "visit_date", "mrn", "patient_id"}
+
+
 def ai_fill_slots(
     template_key: str,
     chart_context: dict[str, Any],
 ) -> dict[str, str]:
     tpl = TEMPLATES.get(template_key)
-    if not tpl or not claude.available():
-        return {k: "" for k in (tpl or {}).get("slots", [])}
-    today = datetime.now(timezone.utc).strftime("%B %d, %Y")
+    if not tpl:
+        return {}
+    copied = slots_from_chart(tpl["slots"], chart_context)
+    if not claude.available():
+        return copied
+    asked = [s for s in tpl["slots"] if s not in _OURS]
     payload = {
         "template_key": template_key,
         "template_name": tpl["name"],
         "audience": tpl["audience"],
         "category": tpl.get("category", ""),
         "guidance": tpl.get("guidance", ""),
-        "slots_required": tpl["slots"],
-        "must_fill_if_possible": tpl.get("required", tpl["slots"]),
-        "today": today,
-        "chart_context": chart_context,
+        "slots_required": asked,
+        "must_fill_if_possible": [s for s in tpl.get("required", asked) if s in asked],
+        "chart_context": {k: v for k, v in chart_context.items() if k not in _NOT_FOR_AI},
     }
+    words = without_names(json.dumps(payload, ensure_ascii=False), chart_context.get("patient_name"), chart_context.get("name"))
     try:
         resp = claude.messages_create(
             model=_MODEL,
             max_tokens=900,
             system=_AI_FILL_SYSTEM,
-            messages=[{"role": "user", "content": json.dumps(payload)}],
+            messages=[{"role": "user", "content": words}],
             purpose="letter_fill",
         )
         text = "".join(getattr(b, "text", "") for b in resp.content).strip()
         text = text.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-        out = json.loads(text)
+        out = dict(json.loads(text))
     except Exception as e:
         log.warning("letter ai_fill failed: %s", e)
-        out = {}
-    out.setdefault("today", today)
-    return {k: str(out.get(k, "") or "") for k in tpl["slots"]}
+        out = copied
+    return {k: str((out.get(k) if k in asked else copied[k]) or "") for k in tpl["slots"]}
 
 
 def generate_letter(
@@ -957,20 +1007,32 @@ def generate_batch(
 
 
 def to_pdf(template_key: str, slots: dict[str, str]) -> bytes:
-    """Render to a single-page PDF (letter-size). Pure-python via reportlab."""
+    """One of our letters as a PDF."""
+    return document_pdf([("", render_text(template_key, slots))])
+
+
+def document_pdf(sections: list[tuple[str, str]]) -> bytes:
+    """Headings and text on letter-size pages. Leave a heading blank for plain text."""
     try:
         from reportlab.lib.pagesizes import letter
         from reportlab.lib.styles import getSampleStyleSheet
         from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
     except ImportError:  # pragma: no cover
-        return render_text(template_key, slots).encode("utf-8")
-    text = render_text(template_key, slots)
+        return "\n\n".join(f"{h}\n{b}".strip() for h, b in sections).encode("utf-8")
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=letter, leftMargin=72, rightMargin=72, topMargin=54, bottomMargin=54)
     styles = getSampleStyleSheet()
-    story = []
-    for para in text.split("\n\n"):
-        story.append(Paragraph(para.replace("\n", "<br/>"), styles["BodyText"]))
+    story: list[Any] = []
+
+    def add(text: str, style: str) -> None:
+        # Typed text is text, not markup. A "<" in it would otherwise break the whole page.
+        story.append(Paragraph(html.escape(text, quote=False).replace("\n", "<br/>"), styles[style]))
         story.append(Spacer(1, 8))
-    doc.build(story)
+
+    for heading, body in sections:
+        if heading.strip():
+            add(heading, "Heading3")
+        for para in body.split("\n\n"):
+            add(para, "BodyText")
+    doc.build(story or [Spacer(1, 1)])
     return buf.getvalue()

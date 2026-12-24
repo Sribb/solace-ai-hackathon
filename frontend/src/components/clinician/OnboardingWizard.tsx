@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { motion } from "framer-motion";
 import { QRCodeSVG } from "qrcode.react";
 import {
   ArrowRight,
@@ -25,6 +24,7 @@ import {
   type OnboardingStatus,
 } from "../../lib/api";
 import { getRuntimeConfig } from "../../lib/runtime-config";
+import { errorText } from "../../lib/errors";
 
 // First-run admin setup, shown over the dashboard until the workspace is marked
 // onboarded. Three steps: confirm workspace, invite the team (and clear any
@@ -90,8 +90,8 @@ export default function OnboardingWizard({ hospitalId, onDone }: Props) {
       setInviteEmail("");
       setInviteName("");
       refresh();
-    } catch (err: any) {
-      setInviteErr(err?.response?.data?.detail || "Could not send that invite.");
+    } catch (err) {
+      setInviteErr(errorText(err, "That invite didn't send. Please try again."));
     } finally {
       setInviting(false);
     }
@@ -127,58 +127,39 @@ export default function OnboardingWizard({ hospitalId, onDone }: Props) {
   }
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-ink/40 backdrop-blur-sm">
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.35, ease: [0.2, 0.8, 0.2, 1] }}
-        className="w-full max-w-lg bg-surface-lowest rounded-xl shadow-card max-h-[90vh] overflow-y-auto"
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-night/60" role="dialog" aria-modal="true" aria-labelledby="setup-title">
+      <div
+        className="max-h-[90dvh] w-full max-w-lg animate-rise overflow-y-auto rounded-2xl bg-surface-lowest shadow-lifted"
         style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
       >
         <div className="p-7 flex flex-col gap-6">
           <div>
-            <div className="text-[11px] uppercase tracking-wider text-text-muted font-semibold mb-1">
-              Welcome to Solace · Set up {status?.name || "your workspace"}
-            </div>
-            <h1 className="text-2xl font-bold tracking-tight">Let&apos;s get your team live</h1>
+            <h1 id="setup-title" className="text-[30px] font-medium leading-tight">Set up {status?.name || "your workspace"}</h1>
+            <p className="mt-1.5 text-[15px] text-text-muted">Three short steps, and you can change any of it later.</p>
           </div>
 
-          {/* Step rail */}
-          <div className="flex items-center gap-2">
+          <ol className="grid grid-cols-3 gap-2" aria-label="Setup steps">
             {STEPS.map((label, i) => (
-              <div key={label} className="flex items-center gap-2 flex-1">
-                <div
-                  className={`h-7 w-7 rounded-full flex items-center justify-center text-xs font-semibold shrink-0 ${
-                    i < step
-                      ? "bg-primary text-white"
-                      : i === step
-                        ? "bg-primary-dim text-primary ring-2 ring-primary"
-                        : "bg-surface-low text-text-muted"
-                  }`}
-                >
-                  {i < step ? <Check size={14} /> : i + 1}
-                </div>
-                <span className={`text-xs font-medium ${i === step ? "text-ink" : "text-text-muted"}`}>
-                  {label}
-                </span>
-              </div>
+              <li key={label} aria-current={i === step ? "step" : undefined}>
+                <span className={`block h-1.5 rounded-full transition-colors ${i <= step ? "bg-primary" : "bg-surface-high"}`} />
+                <span className={`mt-2 block text-[13px] ${i === step ? "font-medium" : "text-text-muted"}`}>{label}</span>
+              </li>
             ))}
-          </div>
+          </ol>
 
           {/* Step 0 — workspace */}
           {step === 0 && (
             <div className="flex flex-col gap-4">
-              <div className="flex items-start gap-3 rounded-md bg-surface-low p-4">
+              <div className="flex items-start gap-3 well p-4">
                 <Building2 size={20} className="text-primary mt-0.5 shrink-0" aria-hidden />
                 <div>
-                  <div className="text-sm font-semibold text-ink">{status?.name || hospitalId}</div>
-                  <div className="text-[12px] text-text-muted mt-0.5">
-                    Private workspace at <span className="font-mono">/h/{hospitalId}</span>. Clinician
-                    and patient entry points are isolated to your practice.
+                  <div className="text-[17px] font-medium">{status?.name || hospitalId}</div>
+                  <div className="text-[13px] text-text-muted mt-0.5">
+                    Your private workspace, at /h/{hospitalId}. Nobody outside your team can see it.
                   </div>
                 </div>
               </div>
-              <p className="text-[13px] text-text-muted leading-relaxed">
+              <p className="text-[15px] leading-relaxed text-text-muted">
                 You&apos;re signed in as the admin. Next, invite your care team and share the patient
                 check-in link. You can always change these later from the dashboard.
               </p>
@@ -189,7 +170,7 @@ export default function OnboardingWizard({ hospitalId, onDone }: Props) {
           {step === 1 && (
             <div className="flex flex-col gap-5">
               <form onSubmit={handleInvite} className="flex flex-col gap-3">
-                <div className="flex items-center gap-2 text-sm font-semibold text-ink">
+                <div className="flex items-center gap-2 text-[17px] font-medium">
                   <UserPlus size={16} className="text-primary" aria-hidden />
                   Invite a teammate
                 </div>
@@ -201,22 +182,25 @@ export default function OnboardingWizard({ hospitalId, onDone }: Props) {
                       setInviteEmail(e.target.value);
                       if (inviteErr) setInviteErr(null);
                     }}
+                    aria-label="Teammate's email"
                     placeholder="teammate@hospital.org"
-                    className="h-11 px-3 rounded-md bg-surface-low text-sm ring-1 ring-line focus:ring-2 focus:ring-primary outline-none"
+                    className="field"
                   />
                   <input
                     type="text"
                     value={inviteName}
                     onChange={(e) => setInviteName(e.target.value)}
+                    aria-label="Teammate's name"
                     placeholder="Name (optional)"
-                    className="h-11 px-3 rounded-md bg-surface-low text-sm ring-1 ring-line focus:ring-2 focus:ring-primary outline-none"
+                    className="field"
                   />
                 </div>
                 <div className="flex items-center gap-2">
                   <select
+                    aria-label="Role"
                     value={inviteRole}
                     onChange={(e) => setInviteRole(e.target.value)}
-                    className="h-11 px-3 rounded-md bg-surface-low text-sm ring-1 ring-line focus:ring-2 focus:ring-primary outline-none"
+                    className="field"
                   >
                     {ROLES.map((r) => (
                       <option key={r} value={r}>
@@ -234,21 +218,20 @@ export default function OnboardingWizard({ hospitalId, onDone }: Props) {
 
               {requests.length > 0 && (
                 <div className="flex flex-col gap-2">
-                  <div className="text-[11px] uppercase tracking-wider text-text-muted font-semibold">
+                  <div className="text-[13px] text-text-muted font-medium">
                     Requests to join ({requests.length})
                   </div>
                   {requests.map((r) => (
                     <div key={r.request_id} className="flex items-center justify-between gap-2 rounded-md bg-surface-low px-3 py-2">
                       <div className="min-w-0">
                         <div className="text-sm font-medium text-ink truncate">{r.name}</div>
-                        <div className="text-[12px] text-text-muted truncate">{r.email}</div>
+                        <div className="text-[13px] text-text-muted truncate">{r.email}</div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <button onClick={() => handleApprove(r.request_id)} className="text-[12px] font-semibold text-primary hover:underline">
+                        <button onClick={() => handleApprove(r.request_id)} className="btn btn-secondary btn-sm">
                           Approve
                         </button>
-                        <span className="text-text-muted">·</span>
-                        <button onClick={() => handleDeny(r.request_id)} className="text-[12px] font-semibold text-text-muted hover:text-error">
+                                                <button onClick={() => handleDeny(r.request_id)} className="btn btn-quiet btn-sm">
                           Deny
                         </button>
                       </div>
@@ -258,13 +241,13 @@ export default function OnboardingWizard({ hospitalId, onDone }: Props) {
               )}
 
               <div className="flex flex-col gap-1.5">
-                <div className="flex items-center gap-2 text-[11px] uppercase tracking-wider text-text-muted font-semibold">
+                <div className="flex items-center gap-2 text-[13px] text-text-muted font-medium">
                   <Users2 size={13} aria-hidden /> Care team ({team.length})
                 </div>
                 {team.map((m) => (
                   <div key={m.clinician_id} className="flex items-center justify-between text-sm">
                     <span className="text-ink truncate">{m.name || m.email}</span>
-                    <span className="text-[11px] uppercase tracking-wider text-text-muted font-semibold">{m.role}</span>
+                    <span className="text-[13px] text-text-muted font-medium">{m.role}</span>
                   </div>
                 ))}
               </div>
@@ -274,15 +257,15 @@ export default function OnboardingWizard({ hospitalId, onDone }: Props) {
           {/* Step 2 — patient QR */}
           {step === 2 && (
             <div className="flex flex-col items-center gap-4">
-              <div className="flex items-center gap-2 text-sm font-semibold text-ink self-start">
+              <div className="flex items-center gap-2 text-[17px] font-medium self-start">
                 <QrCode size={16} className="text-primary" aria-hidden />
                 Patients check in here
               </div>
-              <div className="bg-surface-lowest rounded-lg p-4 shadow-soft">
-                <QRCodeSVG value={patientUrl} size={168} />
+              <div className="panel p-4">
+                <QRCodeSVG value={patientUrl} size={168} fgColor="#0D211B" />
               </div>
               <div className="flex items-center gap-2 w-full">
-                <code className="flex-1 flex items-center h-11 px-3 truncate rounded-md bg-surface-low font-mono text-xs">
+                <code className="flex-1 flex items-center h-11 px-3 truncate rounded-md bg-surface-low tabular-nums text-xs">
                   {patientUrl}
                 </code>
                 <Button variant="secondary" onClick={copyPatientUrl} className="px-3 shrink-0">
@@ -290,9 +273,9 @@ export default function OnboardingWizard({ hospitalId, onDone }: Props) {
                   {copied ? "Copied" : "Copy"}
                 </Button>
               </div>
-              <p className="text-[12px] text-text-muted leading-relaxed text-center">
-                Print this QR for your waiting room, or share the link. Patients scan it to begin
-                voice or text intake — no app download.
+              <p className="text-[13px] text-text-muted leading-relaxed text-center">
+                Print this code for your waiting room, or share the link. Patients scan it to start
+                checking in. There's no app to download.
               </p>
             </div>
           )}
@@ -301,7 +284,7 @@ export default function OnboardingWizard({ hospitalId, onDone }: Props) {
           <div className="flex items-center justify-between gap-3 pt-1">
             <button
               onClick={() => (step === 0 ? onDone() : setStep((s) => s - 1))}
-              className="text-[12px] text-text-muted hover:text-ink font-semibold uppercase tracking-wider"
+              className="btn btn-quiet"
             >
               {step === 0 ? "Skip for now" : "Back"}
             </button>
@@ -316,7 +299,7 @@ export default function OnboardingWizard({ hospitalId, onDone }: Props) {
             )}
           </div>
         </div>
-      </motion.div>
+      </div>
     </div>
   );
 }

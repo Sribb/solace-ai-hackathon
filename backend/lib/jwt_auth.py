@@ -47,6 +47,8 @@ class Session:
     role: str
     hospital_id: str
     exp: int
+    # Which hospital record sign-in goes with this session. The tokens stay on the server.
+    ehr_sid: str = ""
 
 
 class AuthError(Exception):
@@ -324,7 +326,8 @@ def clear_failed_attempts(clinician_id: str) -> None:
         log.warning("could not clear failed attempts for %s: %s", clinician_id, e)
 
 
-def issue_token(clinician: dict) -> tuple[str, Session]:
+def issue_token(clinician: dict, *, until: int | None = None) -> tuple[str, Session]:
+    """Sign a session. `until` stops a reissued one from outliving the session it replaces."""
     import jwt  # noqa: PLC0415
 
     now = int(time.time())
@@ -333,7 +336,8 @@ def issue_token(clinician: dict) -> tuple[str, Session]:
         name=clinician["name"],
         role=clinician.get("role", "clinician"),
         hospital_id=clinician["hospital_id"],
-        exp=now + ACCESS_TTL_SECONDS,
+        exp=min(now + ACCESS_TTL_SECONDS, until or now + ACCESS_TTL_SECONDS),
+        ehr_sid=str(clinician.get("ehr_sid") or ""),
     )
     claims = {
         "sub": sess.clinician_id,
@@ -343,6 +347,8 @@ def issue_token(clinician: dict) -> tuple[str, Session]:
         "iat": now,
         "exp": sess.exp,
     }
+    if sess.ehr_sid:
+        claims["ehr"] = sess.ehr_sid
     token = jwt.encode(claims, _auth_secret()["JWT_SIGNING_KEY"], algorithm=JWT_ALGORITHMS[0])
     return token, sess
 
@@ -377,6 +383,7 @@ def verify_token(token: str) -> Session:
             role=claims.get("role", "clinician"),
             hospital_id=claims["hid"],
             exp=claims["exp"],
+            ehr_sid=str(claims.get("ehr") or ""),
         )
     except KeyError as e:
         raise AuthError(f"token missing required claim: {e}") from e

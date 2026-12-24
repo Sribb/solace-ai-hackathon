@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { Check, Loader2, Send, StickyNote } from "lucide-react";
 import { createNote, publishPatientSummary } from "../../lib/api";
 import type { ClinicianNote, PatientEducation } from "../../types";
+import { Section } from "../ui/kit";
+import { errorText } from "../../lib/errors";
 
 type Props = {
   hospitalId: string;
@@ -40,8 +42,8 @@ export function NotesPanel({
       const note = await createNote(hospitalId, patientId, draft.trim());
       setNotes((prev) => [...prev, note]);
       setDraft("");
-    } catch (e: any) {
-      setError(e?.response?.data?.detail || "Could not save note.");
+    } catch (e) {
+      setError(errorText(e, "Your note didn't save. Please try again."));
     } finally {
       setSaving(false);
     }
@@ -54,31 +56,28 @@ export function NotesPanel({
       const summary = await publishPatientSummary(hospitalId, patientId);
       setEducation(summary);
       setPublishedTs(new Date().toISOString());
-    } catch (e: any) {
-      setError(e?.response?.data?.detail || "Could not publish summary.");
+    } catch (e) {
+      setError(errorText(e, "The summary wasn't sent. Please try again."));
     } finally {
       setPublishing(false);
     }
   }
 
   return (
-    <section>
-      <div className="flex items-center justify-between mb-2">
-        <div className="text-[11px] uppercase tracking-[0.14em] text-text-muted font-semibold">
-          Clinician notes
-        </div>
-        {notes.length > 0 && (
+    <Section
+      title="Your notes"
+      aside={notes.length > 0 && (
           <button
             type="button"
             onClick={publish}
             disabled={publishing}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-primary text-white text-xs font-medium disabled:opacity-50"
+            className="btn btn-primary btn-sm"
           >
             {publishing ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-            {publishedTs ? "Republish to patient" : "Publish to patient"}
+            {publishedTs ? "Send the update to the patient" : "Send to the patient"}
           </button>
         )}
-      </div>
+    >
 
       <div className="flex flex-col gap-2">
         {notes.length === 0 ? (
@@ -88,10 +87,10 @@ export function NotesPanel({
           </div>
         ) : (
           notes.map((n) => (
-            <div key={n.note_id} className="bg-surface-lowest rounded-lg p-3 shadow-soft">
-              <div className="text-sm whitespace-pre-wrap leading-relaxed">{n.text}</div>
-              <div className="text-[10px] text-text-muted mt-1 font-mono">
-                {n.author} · {new Date(n.created_at).toLocaleTimeString()}
+            <div key={n.note_id} className="panel p-4">
+              <div className="text-[15px] whitespace-pre-wrap leading-relaxed">{n.text}</div>
+              <div className="text-xs text-text-muted mt-1 tabular-nums">
+                {n.author}, {new Date(n.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
               </div>
             </div>
           ))
@@ -100,18 +99,19 @@ export function NotesPanel({
 
       <div className="mt-3">
         <textarea
+          aria-label="New note"
           rows={3}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder="Add a note… (what you saw, your plan, what you told the patient)"
-          className="w-full p-3 rounded-md bg-surface-lowest ring-1 ring-line focus:ring-primary focus:ring-2 text-sm outline-none transition-all resize-y"
+          placeholder="What you saw, your plan, what you told the patient"
+          className="field w-full resize-y"
         />
         <div className="flex items-center gap-2 mt-2">
           <button
             type="button"
             onClick={saveNote}
             disabled={!draft.trim() || saving}
-            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-primary text-white text-sm font-medium disabled:opacity-50"
+            className="btn btn-primary"
           >
             {saving ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
             Save note
@@ -120,9 +120,9 @@ export function NotesPanel({
       </div>
 
       {education && (
-        <div className="mt-4 bg-primary-fixed/40 rounded-lg p-3">
-          <div className="text-[11px] uppercase tracking-[0.14em] text-primary font-semibold mb-1">
-            Patient-facing summary {publishedTs && `· ${new Date(publishedTs).toLocaleTimeString()}`}
+        <div className="mt-4 rounded-xl bg-primary-fixed p-4">
+          <div className="text-[13px] text-primary font-medium mb-1">
+            What the patient sees{publishedTs && `, sent ${new Date(publishedTs).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`}
           </div>
           <div className="text-sm font-semibold">{education.headline}</div>
           <div className="text-sm mt-1">{education.what_we_are_doing}</div>
@@ -137,13 +137,13 @@ export function NotesPanel({
             <span className="font-semibold">When to come back: </span>
             {education.when_to_come_back}
           </div>
-          <div className="text-sm italic mt-2 text-text-muted">{education.closing}</div>
+          <div className="mt-2 text-sm text-text-muted">{education.closing}</div>
         </div>
       )}
 
       {error && (
         <div className="mt-3 p-3 rounded-md bg-error-container text-error text-sm">{error}</div>
       )}
-    </section>
+    </Section>
   );
 }

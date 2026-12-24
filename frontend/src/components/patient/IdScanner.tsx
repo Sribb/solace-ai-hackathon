@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, IdCard, ImagePlus, Loader2, RefreshCw, X, UserCheck } from "lucide-react";
 import { InAppCamera } from "../ui/InAppCamera";
 import { scanID, identityLookup, type IdFields, type IdentityLookupResult } from "../../lib/api";
+import { errorText } from "../../lib/errors";
 
 type Props = {
   hospitalId: string;
@@ -72,15 +73,14 @@ export function IdScanner({ hospitalId, onMatched, onSkip, language }: Props) {
       });
       setLookup(lk);
       setStage(lk.matched ? "matched" : "no-match");
-    } catch (e: any) {
-      const status = e?.response?.status;
-      const detail: string | undefined = e?.response?.data?.detail;
+    } catch (e) {
+      const status = (e as { response?: { status?: number } }).response?.status;
       setError(
         status === 415
-          ? "Try a JPEG or PNG — your phone's HEIC format isn't supported."
+          ? "That photo type won't open here. Try a JPEG or PNG."
           : status === 413
-          ? "Photo is too large — try a closer crop."
-          : detail || e?.message || "Couldn't send the photo. Check your connection and retake."
+          ? "That photo is too big. Try moving closer."
+          : errorText(e, "Couldn't send the photo. Check your connection and retake.")
       );
       setStage("capture");
     }
@@ -110,50 +110,48 @@ export function IdScanner({ hospitalId, onMatched, onSkip, language }: Props) {
           <button
             type="button"
             onClick={openCamera}
-            className="w-full rounded-lg bg-surface-low hover:bg-primary-fixed transition-colors py-8 flex flex-col items-center gap-2 active:scale-[0.99]"
+            className="slab flex w-full flex-col items-center gap-1 px-6 py-9 transition-shadow hover:shadow-card"
           >
-            <div className="w-14 h-14 rounded-full bg-primary-fixed text-primary flex items-center justify-center">
-              <IdCard size={26} />
-            </div>
-            <div className="font-semibold">Scan your driver's license</div>
-            <div className="text-xs text-text-muted px-6 text-center">
-              We'll auto-fill your info and pull your medical history if you've been here before.
+            <IdCard size={30} strokeWidth={1.5} className="mb-2 text-primary" aria-hidden />
+            <div className="text-[19px] font-medium tracking-editorial">Scan your driver's license</div>
+            <div className="max-w-xs text-center text-[15px] leading-relaxed text-text-muted">
+              We fill in your details, and your history if you've been here before.
             </div>
           </button>
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="self-center inline-flex items-center gap-1 text-sm text-text-muted underline underline-offset-2 px-3 py-1"
+            className="btn btn-quiet self-center"
           >
-            <ImagePlus size={14} /> or upload a photo
+            <ImagePlus size={16} aria-hidden /> Upload a photo instead
           </button>
           <button
             type="button"
             onClick={onSkip}
-            className="text-sm text-text-muted underline self-center h-10 px-2"
+            className="btn btn-quiet self-center"
           >
-            Skip — I don't have my ID on me
+            Skip, I don't have my ID with me
           </button>
         </>
       )}
 
       {(stage === "scanning" || stage === "looking-up") && (
-        <div className="w-full rounded-lg bg-primary-fixed/40 py-10 flex flex-col items-center gap-3">
+        <div className="slab flex w-full flex-col items-center gap-3 py-12">
           <Loader2 size={32} className="animate-spin text-primary" />
-          <div className="text-sm text-primary font-medium">
-            {stage === "scanning" ? "Reading your ID…" : "Checking the EHR for your record…"}
+          <div className="text-[17px] font-medium">
+            {stage === "scanning" ? "Reading your ID" : "Looking for your record"}
           </div>
         </div>
       )}
 
       {preview && stage !== "capture" && stage !== "scanning" && (
         <div className="relative">
-          <img src={preview} alt="ID preview" className="w-full rounded-lg shadow-soft" />
+          <img src={preview} alt="ID preview" className="w-full rounded-xl shadow-soft" />
           <div className="absolute top-3 right-3 flex gap-2">
             <button
               type="button"
               onClick={reset}
-              className="bg-surface-lowest/90 backdrop-blur w-10 h-10 rounded-full flex items-center justify-center shadow-soft"
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-surface-lowest shadow-card"
               aria-label="Rescan"
             >
               <RefreshCw size={18} />
@@ -165,7 +163,7 @@ export function IdScanner({ hospitalId, onMatched, onSkip, language }: Props) {
                 setPreview(null);
                 onSkip();
               }}
-              className="bg-surface-lowest/90 backdrop-blur w-10 h-10 rounded-full flex items-center justify-center shadow-soft"
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-surface-lowest shadow-card"
               aria-label="Cancel"
             >
               <X size={18} />
@@ -175,31 +173,31 @@ export function IdScanner({ hospitalId, onMatched, onSkip, language }: Props) {
       )}
 
       {error && (
-        <div className="p-3 rounded-md bg-error-container text-error text-sm">{error}</div>
+        <div className="rounded-xl bg-error-container px-4 py-3 text-[15px] text-error">{error}</div>
       )}
 
       {stage === "matched" && lookup?.matched && lookup.ehr_record && fields && (
-        <div className="rounded-lg bg-primary-fixed/60 ring-2 ring-primary p-5 flex flex-col gap-3">
+        <div className="rounded-xl bg-primary-fixed p-5 flex flex-col gap-3">
           <div className="flex items-center gap-2 text-primary">
             <UserCheck size={20} />
-            <div className="font-bold tracking-tight text-lg">
+            <div className="text-[22px] font-medium tracking-editorial">
               Welcome back, {fields.first_name}.
             </div>
           </div>
-          <div className="text-[13px] leading-relaxed text-ink">
-            We found your record in the EHR ({lookup.match_method?.replace(/_/g, " ")}). Your{" "}
+          <div className="text-[15px] leading-relaxed">
+            We found your record. Your{" "}
             <span className="font-semibold">
               {lookup.prefill?.allergies?.length ?? 0} allergies
             </span>
             ,{" "}
             <span className="font-semibold">
-              {lookup.prefill?.medications?.length ?? 0} medications
+              {lookup.prefill?.medications?.length ?? 0} medicines
             </span>
             , and{" "}
             <span className="font-semibold">
               {lookup.prefill?.conditions?.length ?? 0} conditions
             </span>{" "}
-            will be pre-filled.
+            are filled in for you to check.
             {lookup.prefill?.prior_visits_count
               ? ` ${lookup.prefill.prior_visits_count} prior visit${
                   lookup.prefill.prior_visits_count === 1 ? "" : "s"
@@ -210,14 +208,14 @@ export function IdScanner({ hospitalId, onMatched, onSkip, language }: Props) {
             <button
               type="button"
               onClick={() => onMatched(lookup)}
-              className="flex-1 h-11 rounded-md bg-primary text-white font-semibold text-sm shadow-soft"
+              className="btn btn-primary flex-1"
             >
               Continue with this record
             </button>
             <button
               type="button"
               onClick={() => onSkip()}
-              className="h-11 px-4 rounded-md text-sm text-text-muted hover:text-error border border-line"
+              className="btn btn-secondary"
               title="Continue without using this record"
             >
               Not me
@@ -227,22 +225,22 @@ export function IdScanner({ hospitalId, onMatched, onSkip, language }: Props) {
       )}
 
       {stage === "no-match" && fields && (
-        <div className="rounded-lg bg-surface-low p-5 flex flex-col gap-3">
+        <div className="well p-5 flex flex-col gap-3">
           <div className="flex items-center gap-2 text-text-muted">
             <CheckCircle2 size={18} />
-            <div className="font-semibold tracking-tight">
-              ID read · no prior record on file
+            <div className="text-[17px] font-medium">
+              We read your ID. This looks like your first visit.
             </div>
           </div>
-          <div className="text-[13px] leading-relaxed text-ink">
+          <div className="text-[15px] leading-relaxed">
             <span className="font-semibold">{fields.first_name} {fields.last_name}</span>
-            {fields.dob && <> · DOB <span className="font-mono">{fields.dob}</span></>}.
-            We'll continue with a fresh intake.
+            {fields.dob && <>, born <span className="tabular-nums">{fields.dob}</span></>}.
+            We'll ask you a few questions.
           </div>
           <button
             type="button"
             onClick={() => onMatched({ matched: false, prefill: undefined, ehr_record: undefined })}
-            className="h-11 rounded-md bg-primary text-white font-semibold text-sm shadow-soft"
+            className="btn btn-primary"
           >
             Continue
           </button>

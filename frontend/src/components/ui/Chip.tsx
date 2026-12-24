@@ -1,3 +1,5 @@
+import { Check } from "lucide-react";
+
 type Props = {
   label: string;
   selected: boolean;
@@ -8,13 +10,15 @@ export function Chip({ label, selected, onToggle }: Props) {
   return (
     <button
       type="button"
+      aria-pressed={selected}
       onClick={onToggle}
-      className={`min-h-[44px] px-4 rounded-full text-sm font-medium transition-all active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2 ${
+      className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-full px-4 text-[15px] font-medium transition-colors ${
         selected
-          ? "bg-primary text-white shadow-soft"
-          : "bg-surface-lowest text-ink ring-1 ring-line hover:ring-primary/40"
+          ? "bg-primary text-white"
+          : "bg-surface-lowest text-ink shadow-soft hover:bg-primary-fixed"
       }`}
     >
+      {selected && <Check size={15} strokeWidth={2.25} aria-hidden />}
       {label}
     </button>
   );

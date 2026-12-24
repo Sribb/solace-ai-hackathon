@@ -1,23 +1,15 @@
-"""Auto-redaction of off-record conversation segments + closed-loop result tracking.
+"""Auto-redaction of off-record conversation segments.
 
 **Auto-redaction**: small talk, side conversations, and clearly non-clinical
 content are stripped from the scribe transcript before a note is generated. The
 redaction is conservative — when in doubt we keep the segment. The clinician
 can always view the unredacted transcript.
-
-**Closed-loop result tracking**: every abnormal lab/imaging result generated
-through Solace gets a tracking record. If the clinician hasn't acted on it
-within a configurable window (default 7 days), the patient and the result are
-surfaced on a daily "loop closure" worklist. This addresses the 7-15% of
-abnormal results never followed up — a top malpractice driver per Singh et al.
 """
 from __future__ import annotations
 
 import json
 import logging
 import re
-import uuid
-from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from lib import claude
@@ -189,77 +181,3 @@ def redact_segments(segments: list[dict[str, Any]]) -> dict[str, Any]:
         "labels": {sid: lbl for sid, lbl in labels.items()},
         "label_source": {sid: src for sid, src in source.items()},
     }
-
-
-# ---- Closed-loop result tracking -------------------------------------------------
-# Simple in-memory store keyed by tracking_id. DDB-backed in production.
-_TRACKED: dict[str, dict[str, Any]] = {}
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _now_iso() -> str:
-    return _now().isoformat(timespec="seconds").replace("+00:00", "Z")
-
-
-def open_loop(
-    *,
-    patient_id: str,
-    clinician_id: str,
-    hospital_id: str,
-    test_name: str,
-    value: str,
-    severity: str,                 # "abnormal" | "critical"
-    sla_days: int = 7,
-) -> dict[str, Any]:
-    tid = str(uuid.uuid4())
-    entry = {
-        "tracking_id": tid,
-        "hospital_id": hospital_id,
-        "patient_id": patient_id,
-        "clinician_id": clinician_id,
-        "test_name": test_name,
-        "value": value,
-        "severity": severity,
-        "opened_at": _now_iso(),
-        "sla_days": sla_days,
-        "closed_at": None,
-        "closed_by": None,
-        "close_action": None,
-    }
-    _TRACKED[tid] = entry
-    return entry
-
-
-def close_loop(tracking_id: str, *, closed_by: str, action: str) -> dict[str, Any] | None:
-    e = _TRACKED.get(tracking_id)
-    if not e:
-        return None
-    e["closed_at"] = _now_iso()
-    e["closed_by"] = closed_by
-    e["close_action"] = action
-    return e
-
-
-def open_loops(hospital_id: str | None = None) -> list[dict[str, Any]]:
-    items = list(_TRACKED.values())
-    if hospital_id:
-        items = [i for i in items if i["hospital_id"] == hospital_id]
-    return [i for i in items if i["closed_at"] is None]
-
-
-def overdue_worklist(hospital_id: str | None = None) -> list[dict[str, Any]]:
-    out = []
-    now = _now()
-    for e in open_loops(hospital_id):
-        opened = datetime.fromisoformat(e["opened_at"].replace("Z", "+00:00"))
-        sla = timedelta(days=int(e["sla_days"]))
-        # Critical results trigger after 1 day regardless of SLA
-        urgent_after = timedelta(days=1) if e["severity"] == "critical" else sla
-        if now - opened > urgent_after:
-            days_overdue = max(0, (now - opened - urgent_after).days)
-            out.append({**e, "days_overdue": days_overdue})
-    out.sort(key=lambda x: x["days_overdue"], reverse=True)
-    return out

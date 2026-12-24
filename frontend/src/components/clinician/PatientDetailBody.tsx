@@ -1,85 +1,202 @@
+import { useState } from "react";
+import { Check, Loader2, MessageSquare, Mic, Printer } from "lucide-react";
 import { Link } from "react-router-dom";
-import { MessageSquare, Printer, Mic } from "lucide-react";
 import type { PatientDetail } from "../../types";
-import { Button } from "../ui/Button";
+import { formatWait } from "../../lib/constants";
+import { markSeen, sendDischargeSMS } from "../../lib/api";
+import { ErrorNote, Section } from "../ui/kit";
 import { PrescriptionPanel } from "./PrescriptionPanel";
 import { NotesPanel } from "./NotesPanel";
 import { VitalsPanel } from "./VitalsPanel";
 import { EHRPanel } from "./EHRPanel";
+import { LANGUAGES } from "../../lib/i18n";
 import { DifferentialPanel } from "./DifferentialPanel";
 import { WorkupPanel } from "./WorkupPanel";
 import { DispositionPanel } from "./DispositionPanel";
-import { markSeen, sendDischargeSMS } from "../../lib/api";
+import { errorText } from "../../lib/errors";
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+type Row = { label: string; value: string | null | undefined };
+
+function Rows({ rows }: { rows: Row[] }) {
   return (
-    <section>
-      <div className="text-[11px] uppercase tracking-wider text-text-muted font-semibold mb-2">
-        {title}
-      </div>
-      {children}
-    </section>
+    <dl className="panel divide-y divide-line px-4">
+      {rows
+        .filter((r) => r.value)
+        .map((r) => (
+          <div key={r.label} className="flex items-baseline justify-between gap-6 py-2.5 text-[15px]">
+            <dt className="shrink-0 text-text-muted">{r.label}</dt>
+            <dd className="min-w-0 break-words text-right">{r.value}</dd>
+          </div>
+        ))}
+    </dl>
   );
 }
 
-function InsRow({
-  label,
-  value,
-  mono = false,
-  primary = false,
-}: {
-  label: string;
-  value: string;
-  mono?: boolean;
-  primary?: boolean;
-}) {
-  return (
-    <div>
-      <div className="text-[10px] uppercase tracking-wider text-text-muted font-semibold">{label}</div>
-      <div
-        className={`text-sm leading-tight ${mono ? "font-mono" : ""} ${
-          primary ? "font-bold text-primary" : "text-ink"
-        }`}
-      >
-        {value}
-      </div>
-    </div>
+const real = (xs: string[] | undefined) => (xs || []).filter((x) => x.toLowerCase() !== "none");
+
+function historyRows(info: NonNullable<PatientDetail["medical_info"]>): Row[] {
+  const about = [
+    info.pregnant ? (info.gestational_weeks ? `Pregnant, ${info.gestational_weeks} weeks` : "Pregnant") : null,
+    info.smoker ? "Smokes" : null,
+  ].filter(Boolean);
+  const allergies = real(info.allergies).map((a) => {
+    const severity = info.allergy_severity?.[a];
+    return severity ? `${a} (${severity})` : a;
+  });
+  const meds = real(info.medications).map((m) =>
+    m === "Blood thinners" && info.blood_thinner_name ? `${m} (${info.blood_thinner_name})` : m
   );
+  const conditions = real(info.conditions).map((c) => {
+    if (c === "Diabetes" && info.diabetes_type) return `${c} (${info.diabetes_type})`;
+    if (c === "Heart failure" && info.heart_failure_class) return `${c} (NYHA ${info.heart_failure_class})`;
+    return c;
+  });
+  return [
+    { label: "Allergies", value: allergies.join(", ") || "None reported" },
+    { label: "Medicines", value: meds.join(", ") || "None reported" },
+    { label: "Conditions", value: conditions.join(", ") || "None reported" },
+    { label: "Also", value: about.join(", ") },
+  ];
 }
 
-function formatMedicalInfo(info: NonNullable<PatientDetail["medical_info"]>): string {
-  const parts: string[] = [];
-  if (info.age) parts.push(`${info.age}yo`);
-  if (info.sex) parts.push(info.sex);
-  if (info.pregnant) {
-    parts.push(info.gestational_weeks ? `pregnant ${info.gestational_weeks}w` : "pregnant");
-  }
-  if (info.smoker) parts.push("smoker");
-  const allergies = (info.allergies || []).filter((x) => x.toLowerCase() !== "none");
-  if (allergies.length) {
-    const labeled = allergies.map((a) => {
-      const sev = info.allergy_severity?.[a];
-      return sev ? `${a} (${sev})` : a;
-    });
-    parts.push(`allergies: ${labeled.join(", ")}`);
-  }
-  const meds = (info.medications || []).filter((x) => x.toLowerCase() !== "none");
-  if (meds.length) {
-    const labeled = meds.map((m) =>
-      m === "Blood thinners" && info.blood_thinner_name ? `${m} (${info.blood_thinner_name})` : m,
+const SCORES = [
+  { key: "news2", label: "NEWS2", of: 20 },
+  { key: "qsofa", label: "qSOFA", of: 3 },
+  { key: "sirs", label: "SIRS, no lab", of: 3 },
+  { key: "shock_index", label: "Shock index", of: null },
+] as const;
+
+function RiskScores({ detail }: { detail: PatientDetail }) {
+  const scores = detail.risk_scores;
+  if (!scores) {
+    return (
+      <p className="well p-4 text-[15px] leading-relaxed text-text-muted">
+        {detail.measured_vitals
+          ? "NEWS2, qSOFA and SIRS are adult scores, so none are shown for a child. The priority score uses limits for their age."
+          : "Enter heart rate, blood pressure, breathing rate and oxygen, and these fill in on their own."}
+      </p>
     );
-    parts.push(`meds: ${labeled.join(", ")}`);
   }
-  const conds = (info.conditions || []).filter((x) => x.toLowerCase() !== "none");
-  if (conds.length) {
-    const labeled = conds.map((c) => {
-      if (c === "Diabetes" && info.diabetes_type) return `${c} (${info.diabetes_type})`;
-      if (c === "Heart failure" && info.heart_failure_class) return `${c} (NYHA ${info.heart_failure_class})`;
-      return c;
-    });
-    parts.push(`hx: ${labeled.join(", ")}`);
+  return (
+    <dl className="panel grid grid-cols-2 gap-px overflow-hidden bg-line">
+      {SCORES.map(({ key, label, of }) => (
+        <div key={key} className="flex flex-col-reverse justify-end gap-1 bg-surface-lowest p-4">
+          <dt className="text-[13px] text-text-muted">{label}</dt>
+          <dd className="text-2xl font-medium leading-none tabular-nums tracking-editorial">
+            {scores[key] == null ? (
+              <span className="text-[13px] font-normal tracking-normal text-text-muted">Needs more vitals</span>
+            ) : (
+              <>
+                {scores[key]}
+                {of && <span className="text-[13px] font-normal text-text-muted"> / {of}</span>}
+              </>
+            )}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function Drivers({ detail }: { detail: PatientDetail }) {
+  const top = Object.entries(detail.shap_values ?? {})
+    .sort(([, a], [, b]) => Math.abs(b) - Math.abs(a))
+    .slice(0, 8);
+  if (!top.length) return null;
+  return (
+    <Section title="What drove the check-in score">
+      <div className="panel flex flex-col gap-2.5 p-4 text-[13px]">
+        {top.map(([feature, value]) => (
+          <div key={feature}>
+            <div className="flex justify-between gap-3">
+              <span className="truncate">{feature.replace(/_/g, " ")}</span>
+              <span className="tabular-nums text-text-muted">{value.toFixed(2)}</span>
+            </div>
+            <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-surface-high">
+              <div
+                className={`h-full rounded-full ${value >= 0 ? "bg-warning" : "bg-primary"}`}
+                style={{ width: `${Math.min(100, Math.abs(value) * 100)}%` }}
+              />
+            </div>
+          </div>
+        ))}
+        <p className="text-text-muted">
+          Orange made it more urgent, green made it less.
+          {detail.triage_source === "heuristic_stub" && " These are estimates until vitals are taken."}
+        </p>
+      </div>
+    </Section>
+  );
+}
+
+const SMS_PROBLEM: Record<string, string> = {
+  not_configured: "Texting isn't set up for this hospital yet.",
+  invalid_number: "That number didn't work. Use a 10-digit US number.",
+};
+
+function TextDischarge({ hospitalId, patientId }: { hospitalId: string; patientId: string }) {
+  const [open, setOpen] = useState(false);
+  const [phone, setPhone] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function send() {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await sendDischargeSMS(hospitalId, patientId, phone.trim() || undefined);
+      if (r.success) setSent(true);
+      else setError(SMS_PROBLEM[r.reason ?? ""] || `It didn't send: ${r.message || r.reason}`);
+    } catch (e) {
+      setError(errorText(e, "It didn't send. Try again in a moment."));
+    } finally {
+      setBusy(false);
+    }
   }
-  return parts.join(" · ") || "none reported";
+
+  if (sent) {
+    return (
+      <p role="status" className="flex h-10 items-center justify-center gap-2 text-sm font-medium text-success">
+        <Check size={15} aria-hidden /> Discharge plan sent
+      </p>
+    );
+  }
+  if (!open) {
+    return (
+      <button type="button" onClick={() => setOpen(true)} className="btn btn-secondary w-full">
+        <MessageSquare size={15} aria-hidden /> Text the discharge plan
+      </button>
+    );
+  }
+  return (
+    <form
+      className="well flex flex-col gap-2 p-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void send();
+      }}
+    >
+      <label htmlFor="discharge-phone" className="label">
+        Phone number. Leave it empty to use the one on file.
+      </label>
+      <div className="flex gap-2">
+        <input
+          id="discharge-phone"
+          type="tel"
+          value={phone}
+          onChange={(e) => setPhone(e.target.value)}
+          placeholder="(512) 555-0177"
+          className="field min-w-0 flex-1"
+          autoFocus
+        />
+        <button type="submit" disabled={busy} className="btn btn-primary">
+          {busy ? <Loader2 size={15} className="animate-spin" aria-hidden /> : "Send"}
+        </button>
+      </div>
+      {error && <p role="alert" className="text-sm text-error">{error}</p>}
+    </form>
+  );
 }
 
 type Props = {
@@ -92,9 +209,8 @@ type Props = {
 };
 
 /**
- * The full clinical detail JSX shared between the dashboard drawer and the
- * full-page patient view. Everything inside this component assumes `detail`
- * is loaded.
+ * One patient at a glance. The left column is the story and the work: what happened, vitals,
+ * what to do, notes. The right column is reference: scores, history, records.
  */
 export function PatientDetailBody({
   detail,
@@ -104,342 +220,203 @@ export function PatientDetailBody({
   onDetailChange,
   onAfterMarkSeen,
 }: Props) {
-  const scores = detail.risk_scores;
+  const [marking, setMarking] = useState(false);
+  const [markError, setMarkError] = useState<string | null>(null);
+  const ins = detail.insurance_info;
+
+  async function finish() {
+    if (!authenticated || marking) return;
+    setMarking(true);
+    setMarkError(null);
+    try {
+      await markSeen(hospitalId, detail.patient_id, "Clinician");
+      await onAfterMarkSeen();
+    } catch (e) {
+      setMarkError(errorText(e, "That didn't save. Try again in a moment."));
+      setMarking(false);
+    }
+  }
+
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="text-sm text-text-muted font-mono">
-          waited {detail.waited_minutes}m · {detail.language.toUpperCase()}
-        </div>
-        {showScribeLink && (
-          <Link
-            to={`/${hospitalId}/clinician/patient/${detail.patient_id}/scribe`}
-            className="inline-flex items-center gap-1.5 px-3 h-9 rounded-md bg-primary text-white text-sm font-semibold hover:opacity-90"
-            title="Open the ambient scribe bound to this patient"
-          >
-            <Mic size={14} /> Open scribe
-          </Link>
-        )}
-      </div>
-
-      {/* ESI reconciliation banner — provisional vs refined */}
-      <div className="bg-surface-lowest rounded-lg p-4 shadow-soft">
-        <div className="text-[10px] uppercase tracking-wider text-text-muted font-semibold mb-2">
-          Triage acuity
-        </div>
-        <div className="flex items-center gap-3">
-          <div className="flex flex-col gap-0.5">
-            <div className="text-[10px] uppercase tracking-wider text-text-muted">Provisional · on intake</div>
-            <div className="flex items-baseline gap-2">
-              <span className="text-2xl font-bold text-primary">ESI {detail.esi_level}</span>
-              {detail.esi_confidence != null && (
-                <span className="text-xs font-mono text-text-muted">
-                  {(detail.esi_confidence * 100).toFixed(0)}%
-                </span>
-              )}
-            </div>
-          </div>
-          <div className="text-xl text-text-muted mx-1">→</div>
-          <div className="flex flex-col gap-0.5">
-            <div className="text-[10px] uppercase tracking-wider text-text-muted">
-              {detail.refined_esi_level ? "After vitals" : "After vitals · pending"}
-            </div>
-            <div className="flex items-baseline gap-2">
-              {detail.refined_esi_level ? (
-                <>
-                  <span className="text-2xl font-bold text-primary">ESI {detail.refined_esi_level}</span>
-                  {detail.refined_confidence != null && (
-                    <span className="text-xs font-mono text-text-muted">
-                      {(detail.refined_confidence * 100).toFixed(0)}%
-                    </span>
-                  )}
-                </>
-              ) : (
-                <span className="text-base text-text-muted italic">take vitals to refine</span>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="bg-primary-fixed/40 rounded-lg p-4">
-        <div className="text-[11px] uppercase tracking-wider text-text-muted font-semibold mb-1">
-          Pre-brief
-        </div>
-        <div className="text-[15px] leading-relaxed text-ink">{detail.clinician_prebrief}</div>
-      </div>
-
-      {detail.clinical_scribe_note && (
-        <Section title="Scribe note (AI draft)">
-          <div className="bg-surface-low rounded-lg p-4 text-[14px] leading-relaxed whitespace-pre-wrap text-ink">
-            {detail.clinical_scribe_note}
-          </div>
-        </Section>
-      )}
-
-      {detail.clinical_flags.length > 0 && (
-        <Section title="Clinical flags">
-          <div className="flex flex-wrap gap-2">
-            {detail.clinical_flags.map((f) => (
-              <span key={f} className="px-2.5 py-1 rounded-full text-xs font-medium bg-error/10 text-error">
-                {f}
-              </span>
-            ))}
-          </div>
-        </Section>
-      )}
-
-      {detail.measured_vitals && !scores ? (
-        <Section title="Risk scores">
-          <div className="bg-surface-lowest rounded-lg p-4 text-[13px] text-text-muted shadow-soft">
-            NEWS2, qSOFA and SIRS are adult scores, so none are shown for a child. The score below uses limits for their age.
-          </div>
-        </Section>
-      ) : scores ? (
-        <Section title="Risk scores · from measured vitals">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm">
-            {([
-              { k: "news2", label: "NEWS2", of: " / 20" },
-              { k: "qsofa", label: "qSOFA", of: " / 3" },
-              { k: "sirs", label: "SIRS (no lab)", of: " / 3" },
-              { k: "shock_index", label: "Shock index", of: "" },
-            ] as const).map(({ k, label, of }) => (
-              <div key={k} className="bg-surface-lowest rounded-lg p-3 shadow-soft">
-                <div className="text-[10px] uppercase tracking-wider text-text-muted">{label}</div>
-                <div className="text-lg font-bold tracking-editorial text-ink mt-0.5">
-                  {scores[k] == null ? (
-                    <span className="text-[13px] font-normal text-text-muted">Needs more vitals</span>
-                  ) : (
-                    <>
-                      {scores[k]}
-                      <span className="text-[13px] font-normal text-text-muted">{of}</span>
-                    </>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </Section>
-      ) : (
-        <Section title="Risk scores">
-          <div className="bg-surface-lowest rounded-lg p-4 text-[13px] text-text-muted shadow-soft italic">
-            Awaiting bedside vitals. Enter heart rate, blood pressure, respiratory rate, and SpO₂ below and the system will refine the triage score automatically.
-          </div>
-        </Section>
-      )}
-
-      {detail.triage_recommendation && (
-        <Section title="Recommended next steps">
-          <div className="bg-surface-lowest rounded-lg p-4 text-[14px] leading-relaxed shadow-soft">
-            {detail.triage_recommendation}
-          </div>
-        </Section>
-      )}
-
-      {detail.differential && detail.differential.length > 0 && (
-        <DifferentialPanel entries={detail.differential} />
-      )}
-
-      {detail.workup_orders && <WorkupPanel orders={detail.workup_orders} />}
-
-      {detail.disposition && (detail.disposition.disposition || detail.disposition.on_hold) && (
-        <DispositionPanel disposition={detail.disposition} />
-      )}
-
-      <Section title="Patient's words">
-        <div className="bg-surface-low rounded-lg p-4 text-[14px] leading-relaxed whitespace-pre-wrap text-ink italic">
-          "{detail.transcript}"
-        </div>
-      </Section>
-
-      {detail.followup_qa.length > 0 && (
-        <Section title="Follow-up Q&A">
-          <div className="flex flex-col gap-2">
-            {detail.followup_qa.map((qa, i) => (
-              <div key={i} className="text-sm">
-                <span className="text-text-muted">Q: </span>
-                <span className="font-medium">{qa.question}</span>
-                <br />
-                <span className="text-text-muted">A: </span>
-                <span className="font-mono">{qa.answer}</span>
-              </div>
-            ))}
-          </div>
-        </Section>
-      )}
-
-      {detail.medical_info && (
-        <Section title="Reported history">
-          <div className="text-sm leading-relaxed text-ink">{formatMedicalInfo(detail.medical_info)}</div>
-        </Section>
-      )}
-
-      {detail.insurance_info && (
-        <Section title="Insurance">
-          <div className="bg-surface-lowest rounded-lg p-4 shadow-soft flex flex-col gap-2">
-            {detail.insurance_info.provider && <InsRow label="Insurer" value={detail.insurance_info.provider} primary />}
-            {detail.insurance_info.plan_name && <InsRow label="Plan" value={detail.insurance_info.plan_name} />}
-            <div className="grid grid-cols-2 gap-x-4 gap-y-2">
-              {detail.insurance_info.member_id && <InsRow label="Member ID" value={detail.insurance_info.member_id} mono />}
-              {detail.insurance_info.group_number && <InsRow label="Group" value={detail.insurance_info.group_number} mono />}
-              {detail.insurance_info.name_on_card && <InsRow label="Name on card" value={detail.insurance_info.name_on_card} />}
-              {detail.insurance_info.effective_date && <InsRow label="Effective" value={detail.insurance_info.effective_date} mono />}
-              {detail.insurance_info.bin && <InsRow label="BIN" value={detail.insurance_info.bin} mono />}
-              {detail.insurance_info.pcn && <InsRow label="PCN" value={detail.insurance_info.pcn} mono />}
-              {detail.insurance_info.rx_group && <InsRow label="Rx group" value={detail.insurance_info.rx_group} mono />}
-              {detail.insurance_info.phone && <InsRow label="Phone" value={detail.insurance_info.phone} mono />}
-            </div>
-          </div>
-        </Section>
-      )}
-
-      <EHRPanel hospitalId={hospitalId} patientId={detail.patient_id} />
-
-      <VitalsPanel
-        hospitalId={hospitalId}
-        patientId={detail.patient_id}
-        existing={
-          detail.refined_esi_level
-            ? {
-                esi_level: detail.refined_esi_level,
-                confidence: detail.refined_confidence ?? null,
-                model_esi_level: detail.refined_model_esi_level ?? null,
-                model_confidence: detail.refined_model_confidence ?? null,
-                raised_by_rules:
-                  detail.refined_model_esi_level != null &&
-                  detail.refined_esi_level < detail.refined_model_esi_level,
-                reasons: detail.refined_reasons ? JSON.parse(detail.refined_reasons) : [],
-                probabilities: detail.refined_probabilities ? JSON.parse(detail.refined_probabilities) : {},
-                conformal_set: detail.refined_conformal_set
-                  ? JSON.parse(detail.refined_conformal_set)
-                  : [detail.refined_esi_level],
-                conformal_q_hat: 0,
-                top_features: detail.refined_top_features ? JSON.parse(detail.refined_top_features) : [],
-                source: detail.refined_source ?? "lgbm",
-              }
-            : null
-        }
-        onRefined={(r, v) =>
-          onDetailChange((d) =>
-            d
-              ? {
-                  ...d,
-                  refined_esi_level: r.esi_level,
-                  refined_confidence: r.confidence,
-                  refined_probabilities: JSON.stringify(r.probabilities),
-                  refined_conformal_set: JSON.stringify(r.conformal_set),
-                  refined_top_features: JSON.stringify(r.top_features),
-                  refined_source: r.source,
-                  refined_model_esi_level: r.model_esi_level,
-                  refined_model_confidence: r.model_confidence,
-                  refined_reasons: JSON.stringify(r.reasons ?? []),
-                  measured_vitals: d.measured_vitals ?? JSON.stringify(v),
-                }
-              : d,
-          )
-        }
-      />
-
-      <NotesPanel
-        hospitalId={hospitalId}
-        patientId={detail.patient_id}
-        initialNotes={detail.notes}
-        initialEducation={detail.patient_education}
-        publishedAt={detail.patient_education_published_at}
-      />
-
-      <PrescriptionPanel
-        hospitalId={hospitalId}
-        patientId={detail.patient_id}
-        medicalInfo={detail.medical_info}
-      />
-
-      {detail.photo_url && (
-        <Section title="Photo">
-          <img src={detail.photo_url} alt="Injury" className="max-w-full rounded-lg shadow-soft" />
-          {detail.photo_analysis?.description && (
-            <p className="text-sm text-ink mt-2">{detail.photo_analysis.description}</p>
+    <div className="grid items-start gap-x-6 gap-y-8 xl:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="flex min-w-0 flex-col gap-8">
+        <div className="panel p-5 sm:p-6">
+          {/* With no AI summary the server sends the patient's own words back, which are quoted below. */}
+          {detail.clinician_prebrief?.trim() !== detail.transcript?.trim() && (
+            <p className="mb-5 text-[19px] leading-relaxed">{detail.clinician_prebrief || "Summary not ready yet."}</p>
           )}
-        </Section>
-      )}
+          {detail.clinical_flags.length > 0 && (
+            <div className="mb-5 flex flex-wrap gap-2">
+              {detail.clinical_flags.map((f) => (
+                <span key={f} className="tag bg-error-container text-error">
+                  {f}
+                </span>
+              ))}
+            </div>
+          )}
+          <figure className="well p-4">
+            <figcaption className="text-[13px] text-text-muted">
+              In their words, waiting {formatWait(detail.waited_minutes)}, speaks {LANGUAGES.find((l) => l.code === detail.language)?.english ?? detail.language}
+            </figcaption>
+            <blockquote className="mt-1.5 whitespace-pre-wrap text-[15px] leading-relaxed">
+              “{detail.transcript}”
+            </blockquote>
+          </figure>
+        </div>
 
-      {detail.shap_values && Object.keys(detail.shap_values).length > 0 && (
-        <Section title="What drove this ESI">
-          <div className="flex flex-col gap-1.5 font-mono text-xs">
-            {Object.entries(detail.shap_values)
-              .sort(([, a], [, b]) => Math.abs(b) - Math.abs(a))
-              .slice(0, 8)
-              .map(([feature, value]) => (
-                <div key={feature} className="flex items-center gap-2">
-                  <span className="w-48 truncate text-text-muted">{feature}</span>
-                  <div className="flex-1 h-4 bg-surface-low rounded-sm relative">
-                    <div
-                      className="h-full rounded-sm"
-                      style={{
-                        background: value >= 0 ? "#B05436" : "#557D6E",
-                        width: `${Math.min(100, Math.abs(value) * 100)}%`,
-                      }}
-                    />
-                  </div>
-                  <span className="w-12 text-right">{value.toFixed(2)}</span>
+        <VitalsPanel
+          hospitalId={hospitalId}
+          patientId={detail.patient_id}
+          existing={
+            detail.refined_esi_level
+              ? {
+                  esi_level: detail.refined_esi_level,
+                  confidence: detail.refined_confidence ?? null,
+                  model_esi_level: detail.refined_model_esi_level ?? null,
+                  model_confidence: detail.refined_model_confidence ?? null,
+                  raised_by_rules:
+                    detail.refined_model_esi_level != null &&
+                    detail.refined_esi_level < detail.refined_model_esi_level,
+                  reasons: detail.refined_reasons ? JSON.parse(detail.refined_reasons) : [],
+                  probabilities: detail.refined_probabilities ? JSON.parse(detail.refined_probabilities) : {},
+                  conformal_set: detail.refined_conformal_set
+                    ? JSON.parse(detail.refined_conformal_set)
+                    : [detail.refined_esi_level],
+                  conformal_q_hat: 0,
+                  top_features: detail.refined_top_features ? JSON.parse(detail.refined_top_features) : [],
+                  source: detail.refined_source ?? "lgbm",
+                }
+              : null
+          }
+          onRefined={(r, v) =>
+            onDetailChange((d) =>
+              d
+                ? {
+                    ...d,
+                    refined_esi_level: r.esi_level,
+                    refined_confidence: r.confidence,
+                    refined_probabilities: JSON.stringify(r.probabilities),
+                    refined_conformal_set: JSON.stringify(r.conformal_set),
+                    refined_top_features: JSON.stringify(r.top_features),
+                    refined_source: r.source,
+                    refined_model_esi_level: r.model_esi_level,
+                    refined_model_confidence: r.model_confidence,
+                    refined_reasons: JSON.stringify(r.reasons ?? []),
+                    measured_vitals: d.measured_vitals ?? JSON.stringify(v),
+                  }
+                : d,
+            )
+          }
+        />
+
+        {detail.triage_recommendation && (
+          <Section title="Suggested next steps">
+            <div className="panel p-5 text-[15px] leading-relaxed">{detail.triage_recommendation}</div>
+          </Section>
+        )}
+
+        {detail.workup_orders && <WorkupPanel hospitalId={hospitalId} patientId={detail.patient_id} orders={detail.workup_orders} chosen={detail.chosen_orders} />}
+
+        {detail.differential && detail.differential.length > 0 && <DifferentialPanel entries={detail.differential} />}
+
+        {detail.disposition && (detail.disposition.disposition || detail.disposition.on_hold) && (
+          <DispositionPanel disposition={detail.disposition} />
+        )}
+
+        {detail.clinical_scribe_note && (
+          <Section title="Scribe note" aside={<span className="tag bg-surface-high/70 text-text-muted">AI draft</span>}>
+            <div className="panel whitespace-pre-wrap p-5 text-[15px] leading-relaxed">{detail.clinical_scribe_note}</div>
+          </Section>
+        )}
+
+        <NotesPanel
+          hospitalId={hospitalId}
+          patientId={detail.patient_id}
+          initialNotes={detail.notes}
+          initialEducation={detail.patient_education}
+          publishedAt={detail.patient_education_published_at}
+        />
+
+        <PrescriptionPanel hospitalId={hospitalId} patientId={detail.patient_id} />
+      </div>
+
+      <aside className="flex min-w-0 flex-col gap-8">
+        <div className="slab flex flex-col gap-2 p-3">
+          <button type="button" onClick={finish} disabled={marking} className="btn btn-primary btn-lg w-full">
+            {marking ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <Check size={16} aria-hidden />}
+            Mark as seen
+          </button>
+          {showScribeLink && (
+            <Link to={`/${hospitalId}/clinician/patient/${detail.patient_id}/scribe`} className="btn btn-secondary w-full">
+              <Mic size={15} aria-hidden /> Open scribe
+            </Link>
+          )}
+          <button
+            type="button"
+            onClick={() => window.open(`/${hospitalId}/clinician/print/${detail.patient_id}`, "_blank", "noopener")}
+            className="btn btn-secondary w-full"
+          >
+            <Printer size={15} aria-hidden /> Print notes
+          </button>
+          <TextDischarge hospitalId={hospitalId} patientId={detail.patient_id} />
+          {markError && <ErrorNote>{markError}</ErrorNote>}
+        </div>
+
+        <Section title="Risk scores">
+          <RiskScores detail={detail} />
+        </Section>
+
+        {detail.medical_info && (
+          <Section title="History">
+            <Rows rows={historyRows(detail.medical_info)} />
+          </Section>
+        )}
+
+        {detail.followup_qa.length > 0 && (
+          <Section title="Follow-up answers">
+            <dl className="panel divide-y divide-line px-4">
+              {detail.followup_qa.map((qa, i) => (
+                <div key={i} className="py-3">
+                  <dt className="text-[13px] leading-snug text-text-muted">{qa.question}</dt>
+                  <dd className="mt-0.5 text-[15px]">{qa.answer}</dd>
                 </div>
               ))}
-          </div>
-          {detail.triage_source === "heuristic_stub" && (
-            <p className="text-xs text-text-muted mt-2 italic">
-              Triage drivers are estimated. Bedside vitals will sharpen these.
-            </p>
-          )}
-        </Section>
-      )}
+            </dl>
+          </Section>
+        )}
 
-      <div className="flex flex-col gap-2">
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() =>
-              window.open(`/${hospitalId}/clinician/print/${detail.patient_id}`, "_blank", "noopener")
-            }
-            className="inline-flex items-center justify-center gap-1.5 h-11 px-4 rounded-md bg-surface-low text-ink hover:bg-surface-high text-sm font-semibold border border-line"
-            title="Open a printable copy of this record in a new tab"
-          >
-            <Printer size={14} /> Print notes
-          </button>
-          <button
-            type="button"
-            onClick={async () => {
-              if (!authenticated) return;
-              const phone = window.prompt("Send discharge SMS to (leave blank to use phone on file):", "");
-              if (phone === null) return;
-              const r = await sendDischargeSMS(hospitalId, detail.patient_id, phone || undefined);
-              alert(
-                r.success
-                  ? "Discharge SMS sent."
-                  : r.reason === "not_configured"
-                  ? "Twilio SMS not configured for this hospital."
-                  : r.reason === "invalid_number"
-                  ? "Invalid phone number. Try again with a valid 10-digit US number."
-                  : `Couldn't send: ${r.message || r.reason}`,
-              );
-            }}
-            className="inline-flex items-center justify-center gap-1.5 h-11 px-4 rounded-md bg-surface-low text-ink hover:bg-surface-high text-sm font-semibold border border-line"
-            title="Text the patient their discharge plan"
-          >
-            <MessageSquare size={14} /> Text discharge
-          </button>
-        </div>
-        <Button
-          variant="primary"
-          fullWidth
-          onClick={async () => {
-            if (!authenticated) return;
-            await markSeen(hospitalId, detail.patient_id, "Clinician");
-            await onAfterMarkSeen();
-          }}
-        >
-          Mark Seen
-        </Button>
-      </div>
+        <EHRPanel hospitalId={hospitalId} patientId={detail.patient_id} chart={{ name: detail.name, age: detail.medical_info?.age }} />
+
+        {ins && (
+          <Section title="Insurance">
+            <Rows
+              rows={[
+                { label: "Insurer", value: ins.provider },
+                { label: "Plan", value: ins.plan_name },
+                { label: "Name on card", value: ins.name_on_card },
+                { label: "Member ID", value: ins.member_id },
+                { label: "Group", value: ins.group_number },
+                { label: "Starts", value: ins.effective_date },
+                { label: "BIN", value: ins.bin },
+                { label: "PCN", value: ins.pcn },
+                { label: "Rx group", value: ins.rx_group },
+                { label: "Phone", value: ins.phone },
+              ]}
+            />
+          </Section>
+        )}
+
+        {detail.photo_url && (
+          <Section title="Photo">
+            <img src={detail.photo_url} alt="Photo the patient sent" className="w-full rounded-xl shadow-soft" />
+            {detail.photo_analysis?.description && (
+              <p className="mt-2 text-[15px] leading-relaxed">{detail.photo_analysis.description}</p>
+            )}
+          </Section>
+        )}
+
+        <Drivers detail={detail} />
+      </aside>
     </div>
   );
 }

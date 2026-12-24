@@ -1,8 +1,7 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Activity,
-  ArrowRight,
   Building2,
   Check,
   ClipboardList,
@@ -11,15 +10,17 @@ import {
   Mail,
   Mic,
   ShieldCheck,
-  Stethoscope,
 } from "lucide-react";
-import { Button } from "../components/ui/Button";
+import { Button, CtaButton } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
+import { Logo } from "../components/ui/Logo";
+import { Tabs } from "../components/ui/Tabs";
 import { provisionHospital, requestMagicLink, type ProvisionedHospital } from "../lib/api";
+import { errorText } from "../lib/errors";
 
 // Marketing / entry landing page for the clinician side of Solace.
 // Hero -> value props -> "for hospitals" workspace provisioning -> sign-in CTA.
-// Not a patient screen — but Solace is a clinical product, so no emoji here either.
+// Clinical product, so no emoji.
 
 type ValueProp = {
   icon: typeof Mic;
@@ -30,23 +31,23 @@ type ValueProp = {
 const VALUE_PROPS: ValueProp[] = [
   {
     icon: Mic,
-    title: "Ambient scribe",
-    body: "Visit audio becomes a structured note while you stay with the patient. Review, edit, sign — no after-hours charting.",
+    title: "It writes the note",
+    body: "Visit audio becomes a structured note while you stay with the patient. You read it, fix it and sign it.",
   },
   {
     icon: Activity,
-    title: "Calibrated triage",
-    body: "A 5-fold gradient-boosted ensemble assigns ESI levels with SHAP explanations, so every acuity call is auditable.",
+    title: "It sorts by need",
+    body: "Each patient gets a priority from 1 to 5, with the reasons shown, so you can check the call before you trust it.",
   },
   {
     icon: ClipboardList,
-    title: "EHR write-back",
-    body: "Notes, orders, and dispositions flow back through SMART-on-FHIR. Solace works inside your chart, not beside it.",
+    title: "It works with your chart",
+    body: "Notes, orders and next steps go back through SMART on FHIR, so the record stays in one place.",
   },
   {
     icon: ShieldCheck,
-    title: "Admin automation",
-    body: "Eligibility checks, prior-auth packets, coding suggestions, and inbox drafts handled — clinicians stay clinical.",
+    title: "It drafts the paperwork",
+    body: "Eligibility checks, prior auth packets, coding ideas and inbox replies are ready for you to review.",
   },
 ];
 
@@ -80,12 +81,12 @@ export default function ClinicianLanding() {
     setJoinSending(true);
     try {
       // If this email is already a clinician at that workspace (e.g. invited by
-      // an admin), a sign-in link is emailed. Otherwise nothing is sent — the
+      // an admin), a sign-in link is emailed. Otherwise nothing is sent. The
       // response is generic, so this never reveals who belongs where.
       await requestMagicLink(slug, addr);
       setJoinSent(true);
-    } catch (err: any) {
-      setJoinError(err?.response?.data?.detail || "We could not reach that workspace. Check the name.");
+    } catch (err) {
+      setJoinError(errorText(err, "We could not reach that workspace. Check the name."));
     } finally {
       setJoinSending(false);
     }
@@ -95,7 +96,7 @@ export default function ClinicianLanding() {
     e.preventDefault();
     if (!hospitalName.trim() || provisioning) return;
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(adminEmail.trim())) {
-      setError("Enter a valid admin email — that's the account you'll sign in with.");
+      setError("Enter a full admin email. It's the one you'll sign in with.");
       return;
     }
     setProvisioning(true);
@@ -107,9 +108,9 @@ export default function ClinicianLanding() {
         adminEmail.trim(),
       );
       setCreated(result);
-    } catch (err: any) {
+    } catch (err) {
       setError(
-        err?.response?.data?.detail || "We could not create that workspace. Try a different name.",
+        errorText(err, "We could not create that workspace. Try a different name."),
       );
     } finally {
       setProvisioning(false);
@@ -123,126 +124,82 @@ export default function ClinicianLanding() {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
-      setError("Copy failed — select the URL manually.");
+      setError("That didn't copy. Select the link and copy it yourself.");
     }
   }
 
   return (
-    <div className="min-h-screen bg-surface text-ink font-sans">
-      {/* Top bar */}
-      <header className="flex items-center justify-between w-full max-w-6xl mx-auto px-6 py-5">
-        <div className="flex items-center gap-2">
-          <Stethoscope size={22} className="text-primary" aria-hidden />
-          <span className="text-lg font-semibold tracking-editorial">Solace</span>
-        </div>
-        <Button variant="secondary" onClick={() => navigate("/demo/clinician")}>
-          Clinician sign-in
-        </Button>
-      </header>
-
-      {/* Hero */}
-      <section className="w-full max-w-6xl mx-auto px-6 pt-12 pb-20 md:pt-20 md:pb-28">
-        <div className="max-w-3xl">
-          <span className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-primary-dim text-primary text-sm font-medium">
-            <ShieldCheck size={14} aria-hidden />
-            HIPAA-aligned clinical AI
-          </span>
-          <h1 className="mt-6 text-4xl md:text-6xl font-semibold leading-[1.05] tracking-editorial-tight">
-            The doctor&apos;s pal for the whole encounter.
+    <div className="min-h-[100dvh] bg-bed">
+      <div className="aurora rounded-b-[40px]">
+        <header className="mx-auto flex w-full max-w-6xl items-center justify-between px-6 py-6">
+          <Logo size={21} />
+          <Link to="/demo/clinician" className="btn bg-white/10 text-white hover:bg-white/20">
+            Sign in
+          </Link>
+        </header>
+        <section className="mx-auto w-full max-w-6xl px-6 pb-20 pt-16 md:pb-32 md:pt-28">
+          <h1 className="max-w-4xl text-[46px] font-normal leading-[1] sm:text-[68px] lg:text-[88px]">
+            Spend the visit with the patient
           </h1>
-          <p className="mt-6 text-lg md:text-xl text-text-muted leading-relaxed">
-            Solace listens, triages, charts, and clears the administrative
-            backlog — so your clinicians spend their attention on patients,
-            not paperwork.
+          <p className="mt-7 max-w-xl text-lg leading-relaxed text-white/85 md:text-xl">
+            Solace listens, sorts by need, writes the note and drafts the paperwork. You check it and make every call.
           </p>
-          <div className="flex flex-col sm:flex-row gap-3 mt-9">
-            <Button onClick={() => navigate("/demo/clinician")}>
-              Open the clinician dashboard
-              <ArrowRight size={16} aria-hidden />
-            </Button>
-            <Button variant="secondary" onClick={() => navigate("/demo")}>
-              See the patient experience
-            </Button>
+          <div className="mt-10 flex flex-col gap-3 sm:flex-row sm:items-center">
+            <CtaButton onClick={() => navigate("/demo/clinician")}>Open the waiting room</CtaButton>
+            <Link to="/demo" className="btn btn-lg bg-white/10 text-white hover:bg-white/20">
+              See the patient side
+            </Link>
           </div>
-        </div>
-      </section>
+        </section>
+      </div>
 
-      {/* Value props */}
-      <section className="w-full bg-surface-low">
-        <div className="w-full max-w-6xl mx-auto px-6 py-20">
-          <h2 className="text-2xl md:text-3xl font-semibold tracking-editorial">
-            One platform across the visit
-          </h2>
-          <p className="mt-3 text-text-muted max-w-2xl leading-relaxed">
-            Every Solace surface writes back to the chart and leaves an
-            immutable audit trail.
-          </p>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-5 mt-10">
-            {VALUE_PROPS.map(({ icon: Icon, title, body }) => (
-              <Card
-                key={title}
-                tone="lowest"
-                className="flex flex-col gap-3 transition-shadow duration-200 hover:shadow-lifted"
-              >
-                <span className="inline-flex items-center justify-center w-11 h-11 rounded-md bg-primary-dim text-primary">
-                  <Icon size={20} aria-hidden />
-                </span>
-                <h3 className="text-lg font-semibold tracking-editorial">{title}</h3>
-                <p className="text-text-muted leading-relaxed">{body}</p>
-              </Card>
-            ))}
-          </div>
+      <section className="mx-auto w-full max-w-6xl px-6 py-20 md:py-28">
+        <h2 className="max-w-2xl text-[34px] font-medium leading-[1.08] md:text-[48px]">One place for the whole visit</h2>
+        <p className="mt-4 max-w-xl text-[17px] leading-relaxed text-text-muted">
+          Everything goes back to the chart, and every change is logged.
+        </p>
+        <div className="slab mt-10 grid gap-2 p-2 md:grid-cols-2">
+          {VALUE_PROPS.map(({ icon: Icon, title, body }) => (
+            <div key={title} className="panel p-6 sm:p-8">
+              <Icon size={24} strokeWidth={1.5} className="text-primary" aria-hidden />
+              <h3 className="mt-8 text-[24px] font-medium leading-tight">{title}</h3>
+              <p className="mt-2 text-[17px] leading-relaxed text-text-muted">{body}</p>
+            </div>
+          ))}
         </div>
       </section>
 
       {/* Get started — two paths: start a new practice, or join an existing one */}
-      <section id="get-started" className="w-full max-w-6xl mx-auto px-6 py-20">
-        {/* Path toggle */}
-        <div className="inline-flex p-1 rounded-lg bg-surface-low ring-1 ring-line mb-10">
-          <button
-            type="button"
-            onClick={() => setPath("start")}
-            className={`flex items-center gap-2 px-4 py-2 rounded-md text-sm font-semibold transition-all ${
-              path === "start" ? "bg-surface-lowest text-ink shadow-soft" : "text-text-muted hover:text-ink"
-            }`}
-          >
-            <Building2 size={15} aria-hidden />
-            Start your own practice
-          </button>
-          <button
-            type="button"
-            onClick={() => setPath("join")}
-            className={`flex items-center gap-2 px-4 py-2 rounded-md text-sm font-semibold transition-all ${
-              path === "join" ? "bg-surface-lowest text-ink shadow-soft" : "text-text-muted hover:text-ink"
-            }`}
-          >
-            <LogIn size={15} aria-hidden />
-            Join an existing hospital
-          </button>
+      <section id="get-started" className="mx-auto w-full max-w-6xl px-6 pb-24">
+        <div className="mb-10">
+          <Tabs
+            id="path"
+            label="How you want to start"
+            value={path}
+            onChange={setPath}
+            items={[
+              { key: "start", label: "Start a new workspace", icon: Building2 },
+              { key: "join", label: "Join my hospital", icon: LogIn },
+            ]}
+          />
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-10 items-start">
           <div>
             {path === "start" ? (
               <>
-                <span className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-secondary-container text-secondary text-sm font-medium">
-                  <Building2 size={14} aria-hidden />
-                  For hospitals &amp; solo practices
-                </span>
-                <h2 className="mt-5 text-2xl md:text-3xl font-semibold tracking-editorial">
-                  Spin up your own workspace
+                <h2 className="text-[34px] font-medium leading-[1.08] md:text-[42px]">
+                  Set up your own workspace
                 </h2>
-                <p className="mt-3 text-text-muted leading-relaxed">
-                  Create a private Solace workspace at a unique URL and become its
-                  first admin. Invite your care team by email, share the patient
-                  intake link, and you are live — everything isolated to your
-                  practice.
+                <p className="mt-4 text-[17px] leading-relaxed text-text-muted">
+                  You get your own private workspace and become its first admin. Invite
+                  your team by email, share the check-in link, and you can start.
                 </p>
                 <ul className="mt-6 space-y-3">
                   {[
-                    "Dedicated, URL-safe workspace slug",
-                    "You become the admin and invite teammates by email",
-                    "Cross-hospital data access blocked at the auth layer",
+                    "Your own web address",
+                    "You choose who joins",
+                    "Other hospitals can't see your patients",
                   ].map((item) => (
                     <li key={item} className="flex items-start gap-2 text-text-muted">
                       <Check size={18} className="text-success mt-0.5 shrink-0" aria-hidden />
@@ -253,23 +210,18 @@ export default function ClinicianLanding() {
               </>
             ) : (
               <>
-                <span className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-secondary-container text-secondary text-sm font-medium">
-                  <LogIn size={14} aria-hidden />
-                  For clinicians
-                </span>
-                <h2 className="mt-5 text-2xl md:text-3xl font-semibold tracking-editorial">
+                <h2 className="text-[34px] font-medium leading-[1.08] md:text-[42px]">
                   Join your hospital&apos;s workspace
                 </h2>
-                <p className="mt-3 text-text-muted leading-relaxed">
-                  Already on a care team using Solace? Enter your workspace and work
-                  email and we will send a single-use sign-in link. No password
-                  needed.
+                <p className="mt-4 text-[17px] leading-relaxed text-text-muted">
+                  Already on a team that uses Solace? Enter your workspace and work email,
+                  and we'll send you a sign-in link.
                 </p>
                 <ul className="mt-6 space-y-3">
                   {[
-                    "Passwordless, single-use email sign-in",
-                    "Your admin invites you — links never expose who belongs where",
-                    "Not invited yet? Ask your workspace admin to add your email",
+                    "No password. We email you a link that works once",
+                    "Your admin invites you, and nobody else can see who is on the team",
+                    "Not invited yet? Ask your admin to add your email",
                   ].map((item) => (
                     <li key={item} className="flex items-start gap-2 text-text-muted">
                       <Check size={18} className="text-success mt-0.5 shrink-0" aria-hidden />
@@ -287,7 +239,7 @@ export default function ClinicianLanding() {
                 <div className="flex flex-col gap-3">
                   <div className="flex items-center gap-2 text-ink">
                     <Mail size={20} className="text-primary" aria-hidden />
-                    <h3 className="text-lg font-semibold tracking-editorial">Check your inbox</h3>
+                    <h3 className="text-[24px] font-medium leading-tight">Check your inbox</h3>
                   </div>
                   <p className="text-text-muted leading-relaxed">
                     If <span className="font-medium text-ink">{joinEmail.trim()}</span> is on the
@@ -295,8 +247,8 @@ export default function ClinicianLanding() {
                     expires shortly.
                   </p>
                   <p className="text-sm text-text-muted">
-                    Not invited yet? Ask your workspace admin to add your email — they can do it
-                    from the workspace settings.
+                    Not invited yet? Ask your workspace admin to add your email in the
+                    workspace settings.
                   </p>
                   <Button variant="tertiary" onClick={() => setJoinSent(false)} className="self-start">
                     Use a different email
@@ -304,9 +256,9 @@ export default function ClinicianLanding() {
                 </div>
               ) : (
                 <form onSubmit={handleJoin} className="flex flex-col gap-5">
-                  <h3 className="text-lg font-semibold tracking-editorial">Sign in to your workspace</h3>
+                  <h3 className="text-[24px] font-medium leading-tight">Sign in to your workspace</h3>
                   <div>
-                    <label htmlFor="join-slug" className="block text-sm font-medium text-text-muted mb-1">
+                    <label htmlFor="join-slug" className="label mb-1.5 block">
                       Workspace name or URL
                     </label>
                     <input
@@ -316,14 +268,14 @@ export default function ClinicianLanding() {
                       onChange={(e) => setJoinSlug(e.target.value)}
                       placeholder="riverside-general"
                       required
-                      className="w-full h-11 px-3 rounded-md bg-surface-low font-mono text-sm text-ink ring-1 ring-line placeholder:text-text-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                      className="field field-lg w-full tabular-nums"
                     />
-                    <p className="mt-1 text-xs text-text-muted">
-                      The slug from your workspace link, e.g. /h/&lt;slug&gt;.
+                    <p className="mt-1.5 text-[13px] leading-relaxed text-text-muted">
+                      It comes after /h/ in your workspace link.
                     </p>
                   </div>
                   <div>
-                    <label htmlFor="join-email" className="block text-sm font-medium text-text-muted mb-1">
+                    <label htmlFor="join-email" className="label mb-1.5 block">
                       Work email
                     </label>
                     <input
@@ -335,7 +287,7 @@ export default function ClinicianLanding() {
                       onChange={(e) => setJoinEmail(e.target.value)}
                       placeholder="you@hospital.org"
                       required
-                      className="w-full h-11 px-3 rounded-md bg-surface-low text-sm text-ink ring-1 ring-line placeholder:text-text-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                      className="field field-lg w-full"
                     />
                   </div>
                   {joinError && (
@@ -345,7 +297,6 @@ export default function ClinicianLanding() {
                   )}
                   <Button type="submit" loading={joinSending} disabled={!joinSlug.trim() || !joinEmail.trim()}>
                     {joinSending ? "Sending link" : "Email me a sign-in link"}
-                    {!joinSending && <ArrowRight size={16} aria-hidden />}
                   </Button>
                 </form>
               )}
@@ -356,21 +307,21 @@ export default function ClinicianLanding() {
               <div className="flex flex-col gap-4">
                 <div className="flex items-center gap-2 text-success">
                   <Check size={20} aria-hidden />
-                  <h3 className="text-lg font-semibold tracking-editorial">
+                  <h3 className="text-[24px] font-medium leading-tight">
                     Workspace created
                   </h3>
                 </div>
                 <p className="text-text-muted">
-                  {created.name} is live at the workspace slug{" "}
-                  <span className="font-mono text-ink">{created.slug}</span>.
+                  {created.name} is ready at{" "}
+                  <span className="tabular-nums text-ink">{created.slug}</span>.
                 </p>
 
                 <div>
-                  <span className="block text-sm font-medium text-text-muted mb-1">
-                    Clinician URL
+                  <span className="label mb-1.5 block">
+                    Link for your team
                   </span>
                   <div className="flex items-center gap-2">
-                    <code className="flex-1 flex items-center h-11 px-3 truncate rounded-md bg-surface-low font-mono text-sm">
+                    <code className="flex-1 flex items-center h-11 px-3 truncate rounded-md bg-surface-low tabular-nums text-sm">
                       {created.clinician_url}
                     </code>
                     <Button
@@ -386,10 +337,10 @@ export default function ClinicianLanding() {
                 </div>
 
                 <div>
-                  <span className="block text-sm font-medium text-text-muted mb-1">
-                    Patient intake URL
+                  <span className="label mb-1.5 block">
+                    Link for patients
                   </span>
-                  <code className="flex items-center h-11 px-3 truncate rounded-md bg-surface-low font-mono text-sm">
+                  <code className="flex items-center h-11 px-3 truncate rounded-md bg-surface-low tabular-nums text-sm">
                     {created.patient_url}
                   </code>
                 </div>
@@ -420,7 +371,6 @@ export default function ClinicianLanding() {
                   {!created.admin_invited && (
                     <Button onClick={() => navigate(created.clinician_path)}>
                       Open clinician workspace
-                      <ArrowRight size={16} aria-hidden />
                     </Button>
                   )}
                   <Button
@@ -438,14 +388,14 @@ export default function ClinicianLanding() {
               </div>
             ) : (
               <form onSubmit={handleProvision} className="flex flex-col gap-5">
-                <h3 className="text-lg font-semibold tracking-editorial">
+                <h3 className="text-[24px] font-medium leading-tight">
                   Create your workspace
                 </h3>
 
                 <div>
                   <label
                     htmlFor="hospital-name"
-                    className="block text-sm font-medium text-text-muted mb-1"
+                    className="label mb-1.5 block"
                   >
                     Hospital name
                   </label>
@@ -456,14 +406,14 @@ export default function ClinicianLanding() {
                     onChange={(e) => setHospitalName(e.target.value)}
                     placeholder="Riverside General Hospital"
                     required
-                    className="w-full h-11 px-3 rounded-md bg-surface-low text-ink ring-1 ring-line placeholder:text-text-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                    className="field field-lg w-full"
                   />
                 </div>
 
                 <div>
                   <label
                     htmlFor="admin-email"
-                    className="block text-sm font-medium text-text-muted mb-1"
+                    className="label mb-1.5 block"
                   >
                     Your work email <span className="text-text-muted/70">(admin)</span>
                   </label>
@@ -476,20 +426,20 @@ export default function ClinicianLanding() {
                     onChange={(e) => setAdminEmail(e.target.value)}
                     placeholder="you@hospital.org"
                     required
-                    className="w-full h-11 px-3 rounded-md bg-surface-low text-ink ring-1 ring-line placeholder:text-text-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                    className="field field-lg w-full"
                   />
-                  <p className="mt-1 text-xs text-text-muted">
+                  <p className="mt-1.5 text-[13px] leading-relaxed text-text-muted">
                     You become the workspace admin. We email you a single-use sign-in link to
-                    finish setup — no password.
+                    finish setup, so there's no password.
                   </p>
                 </div>
 
                 <div>
                   <label
                     htmlFor="hospital-slug"
-                    className="block text-sm font-medium text-text-muted mb-1"
+                    className="label mb-1.5 block"
                   >
-                    Preferred URL slug{" "}
+                    Web address you'd like{" "}
                     <span className="text-text-muted/70">(optional)</span>
                   </label>
                   <input
@@ -498,11 +448,10 @@ export default function ClinicianLanding() {
                     value={requestedSlug}
                     onChange={(e) => setRequestedSlug(e.target.value)}
                     placeholder="riverside-general"
-                    className="w-full h-11 px-3 rounded-md bg-surface-low font-mono text-sm text-ink ring-1 ring-line placeholder:text-text-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                    className="field field-lg w-full tabular-nums"
                   />
-                  <p className="mt-1 text-xs text-text-muted">
-                    Becomes /h/&lt;slug&gt;/clinician. We make it unique
-                    automatically if it is taken.
+                  <p className="mt-1.5 text-[13px] leading-relaxed text-text-muted">
+                    If someone already has it, we'll add to it so yours is unique.
                   </p>
                 </div>
 
@@ -514,7 +463,6 @@ export default function ClinicianLanding() {
 
                 <Button type="submit" loading={provisioning} disabled={!hospitalName.trim()}>
                   {provisioning ? "Creating workspace" : "Create workspace"}
-                  {!provisioning && <ArrowRight size={16} aria-hidden />}
                 </Button>
               </form>
             )}
@@ -523,31 +471,8 @@ export default function ClinicianLanding() {
         </div>
       </section>
 
-      {/* Sign-in CTA */}
-      <section className="w-full bg-primary text-white">
-        <div className="w-full max-w-6xl mx-auto px-6 py-16 flex flex-col md:flex-row md:items-center md:justify-between gap-6">
-          <div>
-            <h2 className="text-2xl md:text-3xl font-semibold tracking-editorial">
-              Ready when your shift is
-            </h2>
-            <p className="mt-2 text-white/70">
-              Sign in to the clinician dashboard and pick up the waiting room.
-            </p>
-          </div>
-          <Button
-            variant="secondary"
-            onClick={() => navigate("/demo/clinician")}
-            className="bg-white text-primary hover:bg-white/90 shrink-0"
-          >
-            Clinician sign-in
-            <ArrowRight size={16} aria-hidden />
-          </Button>
-        </div>
-      </section>
-
-      <footer className="w-full max-w-6xl mx-auto px-6 py-10 text-sm text-text-muted">
-        Solace is a clinical decision-support tool. It does not replace
-        clinician judgment.
+      <footer className="mx-auto w-full max-w-6xl px-6 pb-10 text-[15px] text-text-muted">
+        Solace helps clinicians decide. It doesn't decide for them.
       </footer>
     </div>
   );

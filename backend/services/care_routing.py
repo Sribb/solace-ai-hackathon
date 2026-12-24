@@ -21,9 +21,9 @@ from dataclasses import dataclass, field
 # into a patient-facing action.
 
 DESTINATION_LABELS: dict[str, str] = {
-    "ed_now":     "Stay here — go to the front desk now",
+    "ed_now":     "Tell the front desk now",
     "ed":         "Stay here for emergency care",
-    "urgent":     "Urgent care or ED today",
+    "urgent":     "Stay and be seen today",
     "telehealth": "Virtual visit today",
     "self_care":  "Care at home with our guidance",
     "schedule":   "Schedule a regular visit",
@@ -50,14 +50,14 @@ _NEXT_STEPS: dict[str, tuple[str, ...]] = {
         "Do not eat or drink until a clinician sees you.",
     ),
     "ed": (
-        "Stay seated in the waiting area — your spot is held.",
+        "Stay seated in the waiting area. Your spot is held.",
         "Tell staff right away if your symptoms get worse.",
         "Keep your phone nearby; we may text your queue updates.",
     ),
     "urgent": (
         "Check in here, or ask the front desk about a same-day virtual visit.",
         "Bring a list of your current medications.",
-        "Watch for the warning signs on this page — return sooner if they appear.",
+        "Watch for the warning signs on this page. Return sooner if they appear.",
     ),
     "telehealth": (
         "Tap the button to book a virtual visit for today.",
@@ -100,8 +100,8 @@ def recommend(
         return _build(
             "ed_now",
             rationale=(
-                "What you described needs a clinician right away. Please walk to the "
-                "front desk now or, if you can't, dial 911."
+                "What you described needs a clinician right away. Tell the front desk, "
+                "then sit close by. If you aren't at the hospital, call 911."
             ),
             action_cta="I'm walking to the front desk",
             severity="critical",
@@ -110,7 +110,7 @@ def recommend(
     if esi_level == 1:
         return _build(
             "ed_now",
-            rationale="High acuity — a clinician needs to see you immediately.",
+            rationale="This is urgent. A clinician needs to see you right away.",
             action_cta="Go to front desk",
             severity="critical",
         )
@@ -118,7 +118,7 @@ def recommend(
         return _build(
             "ed",
             rationale=(
-                "You're in the right place. Stay seated — your spot is held and a "
+                "You're in the right place. Stay seated. Your spot is held and a "
                 "clinician will see you soon."
             ),
             action_cta="Got it, I'll wait",
@@ -137,8 +137,8 @@ def recommend(
         return _build(
             "urgent",
             rationale=(
-                "This is something we should look at today. You're already here, so "
-                "stay — but a virtual visit would also work if you'd rather come back."
+                "This is something we should look at today. Please stay so a clinician "
+                "can see you, even if you start to feel a little better."
             ),
             action_cta="Stay here",
             severity="moderate",

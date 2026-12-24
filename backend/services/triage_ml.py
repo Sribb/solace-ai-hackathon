@@ -524,7 +524,7 @@ _SYNTHETIC_MARKERS = ("synthetic", "simulated", "generated")
 # only we could verify and nobody did.
 _KNOWN_SYNTHETIC_CORPORA = {
     "triagegeist": (
-        "Kaggle Triagegeist — a synthetic ED triage corpus. No real patient "
+        "Kaggle Triagegeist, a synthetic ED triage corpus. No real patient "
         "record contributed to it."
     ),
 }

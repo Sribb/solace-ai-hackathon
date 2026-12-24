@@ -171,11 +171,11 @@ Evidence: `backend/db/storage.py:238,269`, `backend/routers/ehr_auth.py:554`.
 ```yaml
 level: L3
 check: requests.get() / httpx.get() must set timeout <= 30s; redirect URLs must pass _validate_redirect_uri() before use.
-scope: backend/services/cohort_export.py, backend/routers/ehr_auth.py
+scope: backend/services/**, backend/routers/ehr_auth.py
 message: External HTTP call missing timeout or URL validation — SSRF or hanging requests possible.
 ```
 
-Evidence: `backend/services/cohort_export.py:66,84`, `backend/routers/ehr_auth.py:153`.
+Evidence: `backend/routers/ehr_auth.py:153`.
 
 ---
 

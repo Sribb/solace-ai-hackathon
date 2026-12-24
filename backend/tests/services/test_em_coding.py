@@ -33,7 +33,8 @@ class TestElementScore:
     def test_synonyms(self):
         assert em._element_score("minimal") == 1
         assert em._element_score("limited") == 2
-        assert em._element_score("extensive") == 3
+        # AMA table: extensive data sits in the same row as high risk.
+        assert em._element_score("extensive") == 4
         assert em._element_score("severe") == 4
 
     def test_case_and_whitespace_insensitive(self):
@@ -260,3 +261,40 @@ class TestSuggestModifiers:
     def test_no_modifier_95_without_telehealth(self):
         mods = em._suggest_modifiers("99214", [], False, "moderate")
         assert not any(m["modifier"] == "95" for m in mods)
+
+
+class TestVisitLevel:
+    """The code from a clinician's own choices, with no model involved."""
+
+    @staticmethod
+    def level(setting, patient_type, problems="minimal", data="minimal", risk="minimal", minutes=None):
+        return em.visit_level(
+            setting=setting, patient_type=patient_type, problems=problems, data=data, risk=risk, minutes=minutes
+        )
+
+    def test_two_of_three_sets_the_level(self):
+        assert self.level("outpatient", "established", "moderate", "minimal", "moderate")["code"] == "99214"
+        assert self.level("outpatient", "established", "high")["code"] == "99212"
+
+    def test_extensive_data_and_high_risk_is_a_top_level_visit(self):
+        assert self.level("emergency", "emergency", "low", "extensive", "high")["code"] == "99285"
+
+    def test_time_can_raise_an_office_visit_but_never_lower_it(self):
+        raised = self.level("outpatient", "new", "low", "limited", "low", minutes=62)
+        assert (raised["code"], raised["based_on"]) == ("99205", "time")
+        kept = self.level("outpatient", "new", "high", "extensive", "high", minutes=15)
+        assert (kept["code"], kept["based_on"]) == ("99205", "decision_making")
+
+    def test_time_never_changes_an_emergency_visit(self):
+        assert self.level("emergency", "emergency", "low", "limited", "low", minutes=200)["code"] == "99283"
+
+    def test_a_simple_hospital_day_still_gets_the_lowest_code(self):
+        assert self.level("hospital", "initial")["code"] == "99221"
+
+    def test_discharge_days_go_by_time(self):
+        assert self.level("hospital", "discharge", minutes=30)["code"] == "99238"
+        assert self.level("hospital", "discharge", minutes=31)["code"] == "99239"
+
+    def test_a_mismatch_is_refused(self):
+        with pytest.raises(ValueError):
+            self.level("emergency", "new")

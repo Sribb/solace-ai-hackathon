@@ -178,7 +178,7 @@ ADMIN = ShortcutResult(5, "rule.esi5.administrative",
 # ---------------------------------------------------------------------------
 # Shared pieces of the English rules (matched on folded, lowercased text)
 # ---------------------------------------------------------------------------
-_FILL = r"(?:(?:is|are|feels?|keeps?|started|starting|getting|got|has|have|had|been|really|so|very|all|kind of|kinda|to|began|just|now|suddenly|a little|a bit|looks?|seems|went|gone) ){0,3}"
+_FILL = r"(?:(?:is|are|was|feels?|felt|feeling|keeps?|started|starting|getting|got|has|have|had|been|really|so|very|all|kind of|kinda|to|began|just|now|suddenly|a little|a bit|looks?|seems|went|gone) ){0,3}"
 # Spanish fever and sleepiness words are included so a parent's check-in in Spanish is read too.
 _FEVER = r"fevers?|feverish|temperature|temp|burning up|fiebre|calentura|10[2-6](?:\.\d)?(?: ?degrees| ?f)?"
 _FEVER_PLUS = (_FEVER + r"|(?:feels?|is|so|very|really) hot|(?:feels?|is|so|very|really|felt) (?:\w+ )?warm|hot to the touch|warm to the touch"
@@ -330,6 +330,7 @@ RULES: list[Rule] = [
         r"(?:my|his|her) heart (?:hurts|is hurting|aches|is aching|feels (?:tight|heavy|squeezed))|(?:pain|ache|aching|pressure|hurts?) in (?:my|his|her) heart|heart ?pains?",
         r"(?:grabb|clutch|hold|rubb|press|pound|thump|clench)\w* (?:at )?(?:his|her|my|their) chest",
         r"(?:jaw|neck) and (?:my |his |her )?left arm|left arm and (?:my |his |her )?jaw",
+        r"chest (?:[\w']+[ ,]+){0,12}(?:left )?arm (?:\w+ ){0,2}(?:hurt\w*|aches?|aching|numb|tingl\w*|heavy|sore)",
         r"indigestion (?:\w+ ){0,6}(?:sweat\w*|clammy)|(?:sweat\w*|clammy) (?:\w+ ){0,6}indigestion",
         r"chest (?:\w+ ){0,3}like (?:an? )?(?:elephant|ton of bricks|weight|vice|vise|someone)|chest (?:\w+ ){0,4}(?:squeezed|crushed|in a vise|in a vice)",
         r"(?:pain|pressure|tightness|squeezing|heaviness|ache|burning|discomfort|feeling) (?:\w+ ){0,2}(?:in|on|behind|under|across) (?:my |his |her |the )?(?:breastbone|sternum)",

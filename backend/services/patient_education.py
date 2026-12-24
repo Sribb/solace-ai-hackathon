@@ -16,6 +16,7 @@ from typing import Any
 
 from lib import claude
 from lib.config import settings
+from services import home_care
 
 log = logging.getLogger(__name__)
 
@@ -64,11 +65,11 @@ def generate_summary(
     transcript: str = "",
     patient_language: str = "en",
 ) -> dict[str, Any]:
-    if not claude.available():
-        return {"error": "anthropic_key_missing"}
     # Require at least one meaningful source
     if not (clinician_note.strip() or scribe_note.strip() or transcript.strip()):
         return {"error": "no_context"}
+    if not claude.available():
+        return _standard_summary(clinician_note, scribe_note, transcript)
     try:
         lang_hint = (
             "" if patient_language == "en" else f"\n\nOutput entirely in language code: {patient_language}."
@@ -101,6 +102,39 @@ Return the JSON now."""
     except Exception as e:
         log.exception("Patient education generation failed: %s", e)
         return {"error": "generation_failed"}
+
+
+def _standard_summary(*sources: str) -> dict[str, Any]:
+    """The standard sheet for this problem, in the summary's shape."""
+    sheet = home_care.sheet_for(*sources)
+    return {
+        "headline": sheet.what,
+        "what_we_are_doing": "Your care team checked you and made a plan with you. " + sheet.expect,
+        "things_to_do_at_home": [*sheet.wound, *sheet.home][:5],
+        "when_to_come_back": ("Call 911 for: " + "; ".join(sheet.call_911).lower() + ". Come back for: "
+                              + "; ".join(sheet.go_to_ed).lower() + "."),
+        "closing": "If you are worried, call us or come back. We are glad to check you again.",
+        "ai_generated": False,
+    }
+
+
+def _standard_handout(condition: str) -> dict[str, Any]:
+    sheet = home_care.sheet_for(condition)
+    return {
+        "title": condition.strip().capitalize() if sheet is home_care.GENERAL else sheet.title,
+        "overview": sheet.what,
+        "why_it_happens": sheet.why,
+        "what_to_expect": sheet.expect,
+        "self_care": [*sheet.wound, *sheet.home],
+        "medication_notes": "Take medicines only the way your care team told you. Ask before you add a new one.",
+        "red_flags": [*sheet.call_911, *sheet.go_to_ed],
+        "when_to_seek_care": "Call 911 for: " + "; ".join(sheet.call_911).lower() + ". For the others, go to the emergency department.",
+        "follow_up": "Call your clinic if: " + "; ".join(sheet.call_office).lower() + ".",
+        "closing": "If you are worried, call us or come back. We are glad to check you again.",
+        # The standard sheets are general and in English only, so the screen can say so.
+        "ai_generated": False, "language": "en",
+        "matched": sheet is not home_care.GENERAL,
+    }
 
 
 def _parse(raw: str) -> dict[str, Any]:
@@ -174,7 +208,7 @@ def generate_handout(
         "self_care": [...], "medication_notes", "red_flags": [...],
         "when_to_seek_care", "follow_up", "closing",
       }
-    On failure returns {"error": "...", "condition": ..., ...metadata}.
+    When the model is off or fails, the standard sheet comes back instead, marked as such.
     """
     level_key = reading_level if reading_level in READING_LEVELS else _DEFAULT_READING_LEVEL
     meta = {
@@ -185,7 +219,7 @@ def generate_handout(
     if not condition or not condition.strip():
         return {**meta, "error": "no_condition"}
     if not claude.available():
-        return {**meta, "error": "anthropic_key_missing"}
+        return {**meta, **_standard_handout(condition)}
     try:
         lang_hint = (
             "Write the handout in English."
@@ -216,11 +250,11 @@ Return the JSON now."""
         raw = "".join(getattr(b, "text", "") for b in resp.content)
         parsed = _parse(raw)
         if parsed.get("error"):
-            return {**meta, **parsed}
+            return {**meta, **_standard_handout(condition)}
         return {**meta, **parsed}
     except Exception as e:
         log.exception("Patient handout generation failed: %s", e)
-        return {**meta, "error": "generation_failed"}
+        return {**meta, **_standard_handout(condition)}
 
 
 def generate_handout_batch(

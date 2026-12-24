@@ -18,8 +18,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from db import storage
 from lib import tenancy
+from lib.acuity import current_esi
 from lib.auth import audit, require_clinician
 from services import bedside, encounter_ledger, triage_ml
+from services.workflows import engine as workflow_engine
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +59,7 @@ def refine_triage(
 ) -> dict[str, Any]:
     audit(caller, "triage.refine", patient_id=patient_id)
     patient = tenancy.require_patient(patient_id, hospital_id)
+    level_before = current_esi(patient)
     if body is None:
         raise HTTPException(status_code=400, detail="vitals required")
 
@@ -83,23 +86,16 @@ def refine_triage(
     storage.update_patient(patient_id, updates)
     _record(patient, measured, model, result)
 
-    # Fire the esi.refined workflow trigger so admins can audit / alert on upticks.
-    from services.workflows import engine as _wf  # noqa: PLC0415
-    _wf.fire(
-        "esi.refined",
-        hospital_id,
-        {
-            "patient": {
-                "id": patient_id,
-                "patient_id": patient_id,
-                "name": patient.get("name", ""),
-                "previous_esi_level": patient.get("esi_level"),
-                "esi_level": result["esi_level"],
-                "confidence": result["confidence"],
+    # Only when they turn out to be more urgent. Every set of vitals would be noise.
+    if result["esi_level"] < level_before:
+        workflow_engine.fire(
+            "esi.refined",
+            hospital_id,
+            {
+                "patient": {"id": patient_id, "previous_esi_level": level_before, "esi_level": result["esi_level"]},
+                "hospital": {"id": hospital_id},
             },
-            "hospital": {"id": hospital_id},
-        },
-    )
+        )
 
     return {"success": True, "refinement": result, "applied_at": updates["refined_at"]}
 

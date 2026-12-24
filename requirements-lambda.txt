@@ -22,3 +22,5 @@ Pillow==11.0.0
 imageio-ffmpeg==0.6.0
 reportlab==4.2.5
 requests==2.32.3
+# Booking runs on the hospital's own clock, and the Lambda image has no zone files.
+tzdata==2024.2

@@ -11,12 +11,11 @@ from datetime import datetime, timezone
 
 import base64
 import logging
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from db import storage
 from lib import provenance, tenancy
 from services import encounter_ledger
 from lib.auth import audit, require_clinician
@@ -24,7 +23,6 @@ from services import (
     ambient_scribe,
     cds_calculators,
     ddx_v2,
-    discharge_plan,
     drug_interactions,
     early_warning,
     evidence_rag,
@@ -32,7 +30,6 @@ from services import (
     hcc_capture,
     redaction,
     em_coding,
-    inbox_drafts,
     letters,
     pa_packets,
     patient_education,
@@ -214,6 +211,28 @@ def coding_suggest(
     return em_coding.suggest(body.note_text, established_patient=body.established_patient)
 
 
+class VisitLevelBody(BaseModel):
+    setting: Literal["outpatient", "hospital", "emergency"]
+    patient_type: Literal["new", "established", "initial", "subsequent", "discharge", "emergency"]
+    problems: Literal["minimal", "low", "moderate", "high"] = "minimal"
+    data: Literal["minimal", "limited", "moderate", "extensive"] = "minimal"
+    risk: Literal["minimal", "low", "moderate", "high"] = "minimal"
+    minutes: float | None = Field(None, ge=0, le=1440)
+
+
+@router.post("/coding/visit-level")
+def coding_visit_level(
+    hospital_id: str = Path(...),
+    body: VisitLevelBody = ...,
+    caller: dict = Depends(require_clinician),
+) -> dict[str, Any]:
+    audit(caller, "coding.visit_level")
+    try:
+        return em_coding.visit_level(**body.model_dump())
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+
+
 # ---- Letters ----------------------------------------------------------------------
 @router.get("/letters/templates")
 def letters_list(hospital_id: str = Path(...), caller: dict = Depends(require_clinician)) -> dict[str, Any]:
@@ -263,53 +282,13 @@ def letters_pdf(
     return Response(content=pdf, media_type="application/pdf")
 
 
-# ---- Inbox auto-draft & abnormal-result triage -----------------------------------
-class InboxDraftBody(BaseModel):
-    inbound_message: str
-    patient_chart: dict[str, Any] | None = None
-    hospital_name: str = "our clinic"
-
-
-@router.post("/inbox/draft")
-def inbox_draft(
-    hospital_id: str = Path(...),
-    body: InboxDraftBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "inbox.draft")
-    return inbox_drafts.draft_reply(
-        body.inbound_message,
-        patient_chart=body.patient_chart,
-        hospital_name=body.hospital_name,
-    )
-
-
-class AbnormalResultBody(BaseModel):
-    lab_name: str
-    value: float
-    recommended_action: str = ""
-
-
-@router.post("/inbox/result-draft")
-def inbox_result(
-    hospital_id: str = Path(...),
-    body: AbnormalResultBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "inbox.result_draft")
-    return inbox_drafts.draft_result_message(
-        body.lab_name,
-        body.value,
-        recommended_action=body.recommended_action,
-    )
-
-
 # ---- Refill triage ---------------------------------------------------------------
 class RefillBody(BaseModel):
-    medication_canonical: str
-    last_visit_iso: str | None = None
-    relevant_lab_iso: str | None = None
-    relevant_lab_value: float | None = None
+    medication: str = Field(..., min_length=1, max_length=200)
+    last_visit_iso: str | None = Field(None, max_length=40)
+    relevant_lab_iso: str | None = Field(None, max_length=40)
+    relevant_lab_value: float | None = Field(None, ge=0, le=5000)
+    on_anticoagulant: bool = False
     recent_hospitalization: bool = False
 
 
@@ -319,26 +298,52 @@ def refills_triage(
     body: RefillBody = ...,
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
-    audit(caller, "refills.triage", patient_id=body.medication_canonical)
+    audit(caller, "refills.triage")
     return refills.triage(
-        body.medication_canonical,
+        body.medication,
         last_visit_iso=body.last_visit_iso,
         relevant_lab_iso=body.relevant_lab_iso,
         relevant_lab_value=body.relevant_lab_value,
+        on_anticoagulant=body.on_anticoagulant,
         recent_hospitalization=body.recent_hospitalization,
     )
 
 
-# ---- Prior auth packet ----------------------------------------------------------
+# ---- Prior authorization --------------------------------------------------------
+class PaPatient(BaseModel):
+    name: str = Field("", max_length=200)
+    dob: str = Field("", max_length=10)
+    sex: str = Field("", max_length=30)
+    member_id: str = Field("", max_length=60)
+
+
+class PaPayer(BaseModel):
+    name: str = Field("", max_length=200)
+    plan: str = Field("", max_length=200)
+
+
+class PaProvider(BaseModel):
+    name: str = Field("", max_length=200)
+    npi: str = Field("", max_length=20)
+
+
+class PaTried(BaseModel):
+    name: str = Field("", max_length=200)
+    dates: str = Field("", max_length=100)
+    outcome: str = Field("", max_length=300)
+
+
 class PaBody(BaseModel):
-    note_text: str
-    diagnosis: str
-    icd10: str
-    requested_service: str
-    cpt_or_hcpcs_or_ndc: str
-    patient: dict[str, Any]
-    payer: dict[str, Any]
-    provider: dict[str, Any]
+    note_text: str = Field("", max_length=20_000)
+    diagnosis: str = Field("", max_length=300)
+    icd10: str = Field("", max_length=12)
+    requested_service: str = Field(..., min_length=1, max_length=300)
+    cpt_or_hcpcs_or_ndc: str = Field("", max_length=20)
+    urgency: Literal["routine", "urgent", "emergent"] = "routine"
+    prior_treatments: list[PaTried] = Field(default_factory=list, max_length=20)
+    patient: PaPatient = Field(default_factory=PaPatient)
+    payer: PaPayer = Field(default_factory=PaPayer)
+    provider: PaProvider = Field(default_factory=PaProvider)
 
 
 @router.post("/pa/packet")
@@ -347,19 +352,60 @@ def pa_packet(
     body: PaBody = ...,
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
+    """The whole request at once: what's missing, the pages to send and the electronic copy."""
     audit(caller, "pa.packet")
-    packet = pa_packets.assemble_packet(
-        note_text=body.note_text,
-        diagnosis=body.diagnosis,
-        icd10=body.icd10,
-        requested_service=body.requested_service,
-        cpt_or_hcpcs_or_ndc=body.cpt_or_hcpcs_or_ndc,
-        patient=body.patient,
-        payer=body.payer,
-        provider=body.provider,
+    packet = pa_packets.assemble_packet(**body.model_dump())
+    return {
+        "packet": packet,
+        "check": packet["completeness"],
+        "document": pa_packets.to_human_packet(packet),
+        "electronic": pa_packets.to_da_vinci_bundle(packet),
+    }
+
+
+class PaAppealBody(BaseModel):
+    packet: dict[str, Any]
+    denial_reason: str = Field(..., min_length=1, max_length=4000)
+    denial_date: str | None = Field(None, max_length=10)
+    appeal_level: Literal["first", "second", "external"] = "first"
+    additional_context: str = Field("", max_length=8000)
+
+
+@router.post("/pa/appeal")
+def pa_appeal(
+    hospital_id: str = Path(...),
+    body: PaAppealBody = ...,
+    caller: dict = Depends(require_clinician),
+) -> dict[str, Any]:
+    audit(caller, "pa.appeal")
+    return pa_packets.generate_appeal(
+        body.packet,
+        denial_reason=body.denial_reason,
+        denial_date=body.denial_date,
+        appeal_level=body.appeal_level,
+        additional_context=body.additional_context,
     )
-    claim = pa_packets.to_da_vinci_claim(packet)
-    return {"packet": packet, "fhir_claim": claim}
+
+
+# ---- Any text the clinician checked, as a PDF -----------------------------------
+class PdfSection(BaseModel):
+    heading: str = Field("", max_length=200)
+    body: str = Field("", max_length=30_000)
+
+
+class PdfBody(BaseModel):
+    sections: list[PdfSection] = Field(..., min_length=1, max_length=20)
+
+
+@router.post("/documents/pdf")
+def documents_pdf(
+    hospital_id: str = Path(...),
+    body: PdfBody = ...,
+    caller: dict = Depends(require_clinician),
+) -> Response:
+    audit(caller, "documents.pdf")
+    pdf = letters.document_pdf([(x.heading, x.body) for x in body.sections])
+    return Response(content=pdf, media_type="application/pdf")
 
 
 # ---- Drug interaction check (encounter-gated) -----------------------------------
@@ -382,38 +428,6 @@ def drug_check(
         allergies=body.allergies,
         egfr=body.egfr,
         complaint=body.complaint,
-    )
-
-
-# ---- Multi-language discharge plan ----------------------------------------------
-class DischargeBody(BaseModel):
-    clinician_note: str = ""
-    scribe_note: str = ""
-    transcript: str = ""
-    assessment: str = ""
-    patient_language: str = "en"
-    follow_up: str = ""
-
-
-@router.post("/discharge/build")
-def discharge_build(
-    hospital_id: str = Path(...),
-    body: DischargeBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "discharge.build")
-    # SEC-008. patient_id arrives in the body, so the JWT-versus-path check
-    # never sees it.
-    tenancy.require_patient(body.patient_id, hospital_id)
-    hospital = storage.get_hospital(hospital_id) or {}
-    return discharge_plan.build_discharge_plan(
-        clinician_note=body.clinician_note,
-        scribe_note=body.scribe_note,
-        transcript=body.transcript,
-        assessment=body.assessment,
-        patient_language=body.patient_language,
-        hospital_name=hospital.get("name", "your clinic"),
-        follow_up=body.follow_up,
     )
 
 
@@ -582,10 +596,26 @@ def ews_deterioration(
 
 
 # ---- HCC capture (MA recapture) -------------------------------------------------
+class HccConditionBody(BaseModel):
+    icd10: str = Field(..., min_length=3, max_length=10)
+    display: str = Field("", max_length=200)
+    last_documented_year: int | None = Field(None, ge=1990, le=2100)
+
+
 class HccBody(BaseModel):
-    conditions: list[dict[str, str]]
-    prior_notes: list[str] = []
-    current_year: int | None = None
+    conditions: list[HccConditionBody] = Field(..., min_length=1, max_length=60)
+    prior_notes: list[str] = Field(default_factory=list, max_length=20)
+    current_year: int | None = Field(None, ge=1990, le=2100)
+
+
+@router.get("/hcc/codes")
+def hcc_codes(
+    hospital_id: str = Path(...),
+    q: str = Query(..., min_length=2, max_length=80),
+    caller: dict = Depends(require_clinician),
+) -> dict[str, Any]:
+    """Look a diagnosis up by name or code in Medicare's list."""
+    return {"codes": hcc_capture.find_codes(q)}
 
 
 @router.post("/hcc/evaluate")
@@ -596,7 +626,7 @@ def hcc_evaluate(
 ) -> dict[str, Any]:
     audit(caller, "hcc.evaluate")
     return hcc_capture.evaluate_chart(
-        conditions=body.conditions,
+        conditions=[c.model_dump(exclude_none=True) for c in body.conditions],
         prior_notes=body.prior_notes,
         current_year=body.current_year,
     )
@@ -604,7 +634,7 @@ def hcc_evaluate(
 
 # ---- I-PASS / SBAR handoffs ----------------------------------------------------
 class HandoffBody(BaseModel):
-    chart_context: dict[str, Any]
+    patient_id: str = Field(..., max_length=64)
 
 
 @router.post("/handoff/ipass")
@@ -613,14 +643,14 @@ def handoff_ipass(
     body: HandoffBody = ...,
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
-    audit(caller, "handoff.ipass")
-    return handoff.ipass(body.chart_context)
+    audit(caller, "handoff.ipass", patient_id=body.patient_id)
+    return handoff.ipass(tenancy.require_patient(body.patient_id, hospital_id))
 
 
-class SbarBody(BaseModel):
-    chart_context: dict[str, Any]
-    consult_specialty: str = "cardiology"
-    reason: str = ""
+class SbarBody(HandoffBody):
+    patient_id: str = Field(..., max_length=64)
+    consult_specialty: str = Field("cardiology", max_length=60)
+    reason: str = Field("", max_length=500)
 
 
 @router.post("/handoff/sbar")
@@ -629,11 +659,12 @@ def handoff_sbar(
     body: SbarBody = ...,
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
-    audit(caller, "handoff.sbar")
-    return handoff.sbar(body.chart_context, consult_specialty=body.consult_specialty, reason=body.reason)
+    audit(caller, "handoff.sbar", patient_id=body.patient_id)
+    patient = tenancy.require_patient(body.patient_id, hospital_id)
+    return handoff.sbar(patient, consult_specialty=body.consult_specialty, reason=body.reason)
 
 
-# ---- Auto-redaction + closed-loop result tracking ------------------------------
+# ---- Auto-redaction ------------------------------
 class RedactBody(BaseModel):
     segments: list[dict[str, Any]]
 
@@ -648,63 +679,9 @@ def scribe_redact(
     return redaction.redact_segments(body.segments)
 
 
-class OpenLoopBody(BaseModel):
-    patient_id: str
-    test_name: str
-    value: str
-    severity: str = "abnormal"  # abnormal | critical
-    sla_days: int = 7
-
-
-@router.post("/result-loop/open")
-def result_loop_open(
-    hospital_id: str = Path(...),
-    body: OpenLoopBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "result_loop.open", patient_id=body.patient_id)
-    # SEC-008. patient_id arrives in the body here, so the JWT-versus-path
-    # check never sees it: a clinician uses their own hospital in the path and
-    # any patient id they like in the payload.
-    tenancy.require_patient(body.patient_id, hospital_id)
-    return redaction.open_loop(
-        patient_id=body.patient_id,
-        clinician_id=caller.get("clinician_id", "unknown"),
-        hospital_id=hospital_id,
-        test_name=body.test_name,
-        value=body.value,
-        severity=body.severity,
-        sla_days=body.sla_days,
-    )
-
-
-class CloseLoopBody(BaseModel):
-    tracking_id: str
-    action: str
-
-
-@router.post("/result-loop/close")
-def result_loop_close(
-    hospital_id: str = Path(...),
-    body: CloseLoopBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "result_loop.close", patient_id=body.tracking_id)
-    return redaction.close_loop(body.tracking_id, closed_by=caller.get("clinician_id", "unknown"), action=body.action)
-
-
-@router.get("/result-loop/overdue")
-def result_loop_overdue(
-    hospital_id: str = Path(...),
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    return {"items": redaction.overdue_worklist(hospital_id)}
-
-
 # ---- Ambient scribe — chunked pause/resume recording sessions -------------------
 class ScribeSessionStartBody(BaseModel):
     specialty: str | None = None
-    session_id: str | None = None
 
 
 @router.post("/scribe/session/start")
@@ -714,7 +691,7 @@ def scribe_session_start(
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
     audit(caller, "scribe.session.start")
-    return ambient_scribe.start_session(specialty=body.specialty, session_id=body.session_id)
+    return ambient_scribe.start_session(hospital_id=hospital_id, specialty=body.specialty)
 
 
 class ScribeChunkBody(BaseModel):
@@ -730,7 +707,8 @@ def scribe_session_append(
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
     audit(caller, "scribe.session.append", patient_id=body.session_id)
-    result = ambient_scribe.append_transcript_chunk(body.session_id, body.chunk)
+    result = ambient_scribe.append_transcript_chunk(
+        body.session_id, body.chunk, hospital_id=hospital_id)
     if result.get("status") == "unknown_session":
         raise HTTPException(status_code=404, detail="unknown scribe session")
     return result
@@ -747,7 +725,7 @@ def scribe_session_pause(
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
     audit(caller, "scribe.session.pause", patient_id=body.session_id)
-    result = ambient_scribe.pause_session(body.session_id)
+    result = ambient_scribe.pause_session(body.session_id, hospital_id=hospital_id)
     if result.get("status") == "unknown_session":
         raise HTTPException(status_code=404, detail="unknown scribe session")
     return result
@@ -760,7 +738,7 @@ def scribe_session_resume(
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
     audit(caller, "scribe.session.resume", patient_id=body.session_id)
-    result = ambient_scribe.resume_session(body.session_id)
+    result = ambient_scribe.resume_session(body.session_id, hospital_id=hospital_id)
     if result.get("status") == "unknown_session":
         raise HTTPException(status_code=404, detail="unknown scribe session")
     return result
@@ -781,6 +759,7 @@ def scribe_session_finalize(
     audit(caller, "scribe.session.finalize", patient_id=body.session_id)
     structured = ambient_scribe.finalize_session(
         body.session_id,
+        hospital_id=hospital_id,
         source_ip=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
         refine_note=body.refine_note,
@@ -812,67 +791,6 @@ def scribe_regenerate_section(
     )
     soap = ambient_scribe.to_soap_text(structured)
     return {"structured": structured, "soap_text": soap}
-
-
-# ---- Prior auth — Da Vinci bundle, human packet, appeal, completeness -----------
-class PaPacketBody(BaseModel):
-    packet: dict[str, Any]
-
-
-@router.post("/pa/da-vinci-bundle")
-def pa_da_vinci_bundle(
-    hospital_id: str = Path(...),
-    body: PaPacketBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "pa.da_vinci_bundle")
-    return pa_packets.to_da_vinci_bundle(body.packet)
-
-
-@router.post("/pa/human-packet")
-def pa_human_packet(
-    hospital_id: str = Path(...),
-    body: PaPacketBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "pa.human_packet")
-    return pa_packets.to_human_packet(body.packet)
-
-
-@router.post("/pa/completeness")
-def pa_completeness(
-    hospital_id: str = Path(...),
-    body: PaPacketBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "pa.completeness")
-    return pa_packets.check_completeness(body.packet)
-
-
-class PaAppealBody(BaseModel):
-    packet: dict[str, Any]
-    denial_reason: str = Field(..., min_length=1)
-    denial_category: str | None = None
-    denial_date: str | None = None
-    appeal_level: str = "first"
-    additional_context: str = ""
-
-
-@router.post("/pa/appeal")
-def pa_appeal(
-    hospital_id: str = Path(...),
-    body: PaAppealBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "pa.appeal")
-    return pa_packets.generate_appeal(
-        body.packet,
-        denial_reason=body.denial_reason,
-        denial_category=body.denial_category,
-        denial_date=body.denial_date,
-        appeal_level=body.appeal_level,
-        additional_context=body.additional_context,
-    )
 
 
 # ---- Letters — categories, one-shot generate, batch -----------------------------

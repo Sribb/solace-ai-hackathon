@@ -1,171 +1,117 @@
-"""EHR vendor registry — real SMART-on-FHIR endpoints.
+"""The record systems Solace can sign in to, and the keys it holds for each.
 
-Each entry mirrors the SMART-on-FHIR launch.json that the vendor publishes —
-this is exactly the metadata Solace needs to integrate with real Epic / Cerner /
-Athena environments.
+Every system here publishes a live SMART on FHIR address that lets clinicians sign in.
+The hospitals themselves are in lib/ehr_directory.py. Where a hospital's sign-in page is
+gets read from that hospital's own server each time, so no sign-in address is kept here.
 
-Defaults point at the real public sandboxes:
-  - epic   → https://fhir.epic.com (requires a registered client_id, free at
-             https://fhir.epic.com/Developer/Apps — 30-min self-service)
-  - cerner → https://fhir-ehr-code.cerner.com (requires a registered client_id
-             at https://code.cerner.com)
-  - smart  → https://launch.smarthealthit.org (works with ANY client_id —
-             Boston Children's-hosted public sandbox, no registration; this is
-             the default for demos and integration testing)
-  - athena → https://api.preview.platform.athenahealth.com (requires a
-             registered client_id at https://developer.athenahealth.com)
+Each vendor has to approve Solace once, and gives it a client id when it does. Set these
+on the server (they are never sent to a browser):
 
-Override any field per vendor via env var, e.g. SOLACE_EPIC_CLIENT_ID,
-SOLACE_EPIC_AUTHORIZE_URL, SOLACE_EPIC_FHIR_URL — ship the same code base
-to demo + production.
+  SOLACE_<VENDOR>_CLIENT_ID        turns the vendor on
+  SOLACE_<VENDOR>_CLIENT_SECRET    if the vendor issued a secret
+  SOLACE_<VENDOR>_PRIVATE_KEY      if the vendor uses a signing key (RSA, PEM text)
+  SOLACE_<VENDOR>_KID              the name that key was registered under
+  SOLACE_<VENDOR>_TEST_CLIENT_ID      for the vendor's own test system, if it gave a separate one
+  SOLACE_<VENDOR>_TEST_CLIENT_SECRET  and the secret that came with it
 
-The display fields (label, color, sandbox flag) are read by the frontend login
-screen so each vendor button looks distinct without a hardcoded asset.
+How each one likes to be asked is in lib/ehr_connectors.py, and how to get its approval is in
+lib/ehr_approvals.py.
 """
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass
 
+from lib import ehr_connectors
+
+PRACTICE = "smart"
+SAVE_WORDS = {ehr_connectors.NOTE: "Notes", ehr_connectors.DIAGNOSIS: "Diagnoses", ehr_connectors.LEVEL: "Triage level"}
+
 
 @dataclass(frozen=True)
 class EHRVendor:
     id: str
-    label: str          # Display name on the button
-    color: str          # Hex used for the button accent
-    fhir_base_url: str  # Where to issue FHIR queries after auth
-    authorize_url: str  # OAuth2 authorize endpoint (vendor-hosted)
-    token_url: str      # OAuth2 token exchange endpoint
-    client_id: str      # Solace's registered client_id with this vendor
-    scopes: tuple[str, ...]
-    sandbox: bool       # True = demo / sandbox / non-PHI environment
-    pkce_required: bool = True  # SMART-on-FHIR public clients MUST use PKCE
+    label: str
+    kind: str  # hospital | clinic | care_home
+    color: str
+    test_url: str = ""  # the vendor's own test system, made-up patients only
+    note: str = ""
+
+    def _env(self, name: str) -> str:
+        # Oracle Health was called Cerner when the first deployments were set up.
+        for prefix in (self.id, "cerner" if self.id == "oracle" else self.id):
+            value = os.environ.get(f"SOLACE_{prefix.upper()}_{name}", "").strip()
+            if value:
+                return value
+        return ""
+
+    def client_id(self, *, test: bool = False) -> str:
+        if self.id == PRACTICE:
+            return self._env("CLIENT_ID") or "solace_demo"  # it accepts any name
+        return (self._env("TEST_CLIENT_ID") if test else "") or self._env("CLIENT_ID")
+
+    def _separate_test_app(self, test: bool) -> bool:
+        return test and bool(self._env("TEST_CLIENT_ID"))
+
+    def secret(self, *, test: bool = False) -> str:
+        return self._env("TEST_CLIENT_SECRET" if self._separate_test_app(test) else "CLIENT_SECRET")
+
+    def signing_key(self, *, test: bool = False) -> str:
+        return "" if self._separate_test_app(test) else self._env("PRIVATE_KEY").replace("\\n", "\n").strip()
+
+    @property
+    def kid(self) -> str | None:
+        return self._env("KID") or None
+
+    @property
+    def connector(self) -> ehr_connectors.Connector:
+        return ehr_connectors.for_vendor(self.id)
 
     def to_public_dict(self) -> dict:
+        how = self.connector
         return {
-            "id": self.id,
-            "label": self.label,
-            "color": self.color,
-            "sandbox": self.sandbox,
+            "id": self.id, "label": self.label, "kind": self.kind, "color": self.color,
+            "login": how.login, "tip": how.sign_in_tip,
+            "adds": [SAVE_WORDS[kind] for kind in how.saves], "why_not": "" if how.saves else how.why_not,
         }
 
 
-# SMART-on-FHIR scope set per https://hl7.org/fhir/smart-app-launch/scopes-and-launch-context.html
-# `launch/patient` lets the EHR pass us a patient context on launch (when applicable).
-# `online_access` requests a refresh token so we don't have to re-prompt every 30 min.
-_DEFAULT_SCOPES: tuple[str, ...] = (
-    "openid",
-    "fhirUser",
-    "launch",
-    "online_access",
-    "profile",
-    "user/Patient.read",
-    "user/Practitioner.read",
-    "user/Encounter.read",
-    "user/Observation.read",
-    "user/MedicationRequest.read",
-    "user/AllergyIntolerance.read",
-    "user/Condition.read",
+_ALL = (
+    EHRVendor("epic", "Epic", "hospital", "#B3202E",
+              "https://fhir.epic.com/interconnect-fhir-oauth/api/FHIR/R4"),
+    EHRVendor("oracle", "Oracle Health (Cerner)", "hospital", "#A6402E",
+              "https://fhir-ehr-code.cerner.com/r4/ec2458f2-1e24-41c8-b71b-0e701af7583d"),
+    EHRVendor("meditech", "MEDITECH", "hospital", "#1F6F54",
+              "https://greenfield-prod-apis.meditech.com/v2/uscore/STU6"),
+    EHRVendor("trubridge", "TruBridge (CPSI)", "hospital", "#27608F"),
+    EHRVendor("altera", "Altera (Sunrise, Paragon)", "hospital", "#5A4B9A"),
+    EHRVendor("medhost", "MEDHOST", "hospital", "#2B6CA3"),
+    EHRVendor("athena", "athenahealth", "clinic", "#5B3E8F",
+              "https://api.preview.platform.athenahealth.com/195900/brand/1/csg/1/fhir/r4"),
+    EHRVendor("ecw", "eClinicalWorks", "clinic", "#B25A16",
+              "https://staging-fhir.ecwcloud.com/fhir/r4/FFBJCD"),
+    EHRVendor("nextgen", "NextGen Office", "clinic", "#2A6F97",
+              note="NextGen Enterprise has no public sign-in address for clinicians. Ask NextGen for yours."),
+    EHRVendor("veradigm", "Veradigm (Allscripts)", "clinic", "#3C6E3F",
+              "https://fhir.fhirpoint.open.allscripts.com/fhirroute/fhir/CP00101"),
+    EHRVendor("practicefusion", "Practice Fusion", "clinic", "#1C6E8C"),
+    EHRVendor("greenway", "Greenway Health", "clinic", "#3F7A2B"),
+    EHRVendor("modmed", "ModMed", "clinic", "#2458A6"),
+    EHRVendor("drchrono", "DrChrono", "clinic", "#28618C"),
+    EHRVendor("curemd", "CureMD", "clinic", "#A33B3B"),
+    EHRVendor("canvas", "Canvas Medical", "clinic", "#7A4A1E"),
+    EHRVendor("pointclickcare", "PointClickCare", "care_home", "#1E6B6B"),
+    EHRVendor("qualifacts", "Qualifacts (Credible)", "clinic", "#54607A"),
+    EHRVendor(PRACTICE, "Practice hospital", "practice", "#0F6B52",
+              # The long part asks it to show a clinician's sign-in screen, not a patient's.
+              "https://launch.smarthealthit.org/v/r4/sim/WzIsIiIsIiIsIkFVVE8iLDAsMCwwLCIiLCIiLCIiLCIiLCIiLCIiLCIiLDAsMV0/fhir",
+              note="A public test system run by SMART Health IT. Every patient in it is made up."),
 )
 
-
-# Real public sandbox endpoints. Use _env to allow per-vendor production overrides.
-def _env(key: str, default: str) -> str:
-    return os.environ.get(key, default)
-
-
-# Epic on FHIR — public R4 sandbox. Apps register at https://fhir.epic.com/Developer/Apps
-_EPIC_AUTH = "https://fhir.epic.com/interconnect-fhir-oauth/oauth2/authorize"
-_EPIC_TOKEN = "https://fhir.epic.com/interconnect-fhir-oauth/oauth2/token"
-_EPIC_FHIR = "https://fhir.epic.com/interconnect-fhir-oauth/api/FHIR/R4/"
-
-# Oracle Cerner / HealtheLife — public sandbox tenant
-_CERNER_TENANT = "ec2458f2-1e24-41c8-b71b-0e701af7583d"
-_CERNER_AUTH = (
-    f"https://authorization.cerner.com/tenants/{_CERNER_TENANT}/protocols/oauth2/profiles/smart-v1/"
-    "personas/provider/authorize"
-)
-_CERNER_TOKEN = (
-    f"https://authorization.cerner.com/tenants/{_CERNER_TENANT}/protocols/oauth2/profiles/smart-v1/token"
-)
-_CERNER_FHIR = f"https://fhir-ehr-code.cerner.com/r4/{_CERNER_TENANT}/"
-
-# SMART Health IT — Boston Children's reference implementation. Accepts any
-# client_id, no registration needed. Best demo / integration target.
-_SMART_AUTH = "https://launch.smarthealthit.org/v/r4/auth/authorize"
-_SMART_TOKEN = "https://launch.smarthealthit.org/v/r4/auth/token"
-_SMART_FHIR = "https://launch.smarthealthit.org/v/r4/fhir"
-
-
-VENDORS: dict[str, EHRVendor] = {
-    # SMART Health IT first — works without registration, the demo path.
-    "smart": EHRVendor(
-        id="smart",
-        label="SMART Health IT",
-        color="#1F4E79",
-        fhir_base_url=_env("SOLACE_SMART_FHIR_URL", _SMART_FHIR),
-        authorize_url=_env("SOLACE_SMART_AUTHORIZE_URL", _SMART_AUTH),
-        token_url=_env("SOLACE_SMART_TOKEN_URL", _SMART_TOKEN),
-        # SMART Health IT accepts any client_id — this string is shipped to demos.
-        client_id=_env("SOLACE_SMART_CLIENT_ID", "solace_demo"),
-        scopes=_DEFAULT_SCOPES,
-        sandbox=True,
-    ),
-    "epic": EHRVendor(
-        id="epic",
-        label="Epic",
-        color="#CB2E2E",
-        fhir_base_url=_env("SOLACE_EPIC_FHIR_URL", _EPIC_FHIR),
-        authorize_url=_env("SOLACE_EPIC_AUTHORIZE_URL", _EPIC_AUTH),
-        token_url=_env("SOLACE_EPIC_TOKEN_URL", _EPIC_TOKEN),
-        client_id=_env("SOLACE_EPIC_CLIENT_ID", ""),
-        scopes=_DEFAULT_SCOPES,
-        sandbox=_env("SOLACE_EPIC_SANDBOX", "true").lower() == "true",
-    ),
-    "cerner": EHRVendor(
-        id="cerner",
-        label="Oracle Cerner",
-        color="#386FA4",
-        fhir_base_url=_env("SOLACE_CERNER_FHIR_URL", _CERNER_FHIR),
-        authorize_url=_env("SOLACE_CERNER_AUTHORIZE_URL", _CERNER_AUTH),
-        token_url=_env("SOLACE_CERNER_TOKEN_URL", _CERNER_TOKEN),
-        client_id=_env("SOLACE_CERNER_CLIENT_ID", ""),
-        scopes=_DEFAULT_SCOPES,
-        sandbox=_env("SOLACE_CERNER_SANDBOX", "true").lower() == "true",
-    ),
-    "athena": EHRVendor(
-        id="athena",
-        label="Athenahealth",
-        color="#5B7F4F",
-        fhir_base_url=_env(
-            "SOLACE_ATHENA_FHIR_URL",
-            "https://api.preview.platform.athenahealth.com/fhir/r4/",
-        ),
-        authorize_url=_env(
-            "SOLACE_ATHENA_AUTHORIZE_URL",
-            "https://api.preview.platform.athenahealth.com/oauth2/v1/authorize",
-        ),
-        token_url=_env(
-            "SOLACE_ATHENA_TOKEN_URL",
-            "https://api.preview.platform.athenahealth.com/oauth2/v1/token",
-        ),
-        client_id=_env("SOLACE_ATHENA_CLIENT_ID", ""),
-        scopes=_DEFAULT_SCOPES,
-        sandbox=_env("SOLACE_ATHENA_SANDBOX", "true").lower() == "true",
-    ),
-}
+VENDORS: dict[str, EHRVendor] = {v.id: v for v in _ALL}
+_OLD_NAMES = {"cerner": "oracle", "allscripts": "veradigm", "cpsi": "trubridge"}
 
 
 def get(vendor_id: str) -> EHRVendor | None:
-    return VENDORS.get((vendor_id or "").lower())
-
-
-def list_public() -> list[dict]:
-    """Vendors with a configured client_id, plus SMART (always on for demo)."""
-    out: list[dict] = []
-    for v in VENDORS.values():
-        # Hide vendors that aren't usable yet — no client_id means a click would
-        # 400 at the vendor's authorize endpoint. SMART always works.
-        if v.id == "smart" or v.client_id:
-            out.append(v.to_public_dict())
-    return out
+    key = (vendor_id or "").strip().lower()
+    return VENDORS.get(_OLD_NAMES.get(key, key))

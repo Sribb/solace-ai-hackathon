@@ -3,6 +3,7 @@ import { CheckCircle2, CreditCard, ImagePlus, Loader2, RefreshCw, X } from "luci
 import { InAppCamera } from "../ui/InAppCamera";
 import { scanInsurance } from "../../lib/api";
 import type { InsuranceFields } from "../../types";
+import { errorText } from "../../lib/errors";
 
 type Props = {
   hospitalId: string;
@@ -65,15 +66,14 @@ export function InsuranceScanner({ hospitalId, value, onChange, onSkip }: Props)
       } else {
         onChange({ ...EMPTY, ...resp.fields });
       }
-    } catch (e: any) {
-      const status = e?.response?.status;
-      const detail: string | undefined = e?.response?.data?.detail;
+    } catch (e) {
+      const status = (e as { response?: { status?: number } }).response?.status;
       const msg =
         status === 415
-          ? "Try a JPEG or PNG — your phone's HEIC format isn't supported."
+          ? "That photo type won't open here. Try a JPEG or PNG."
           : status === 413
-          ? "Photo is too large — try a closer crop."
-          : detail || e?.message || "Couldn't send the photo. Check your connection and retake.";
+          ? "That photo is too big. Try moving closer."
+          : errorText(e, "Couldn't send the photo. Check your connection and retake.");
       setError(msg);
       onChange({ ...EMPTY });
     } finally {
@@ -102,41 +102,39 @@ export function InsuranceScanner({ hospitalId, value, onChange, onSkip }: Props)
           <button
             type="button"
             onClick={openPrimaryCamera}
-            className="w-full rounded-lg bg-surface-low hover:bg-primary-dim transition-colors py-8 flex flex-col items-center gap-2 active:scale-[0.99]"
+            className="slab flex w-full flex-col items-center gap-1 px-6 py-9 transition-shadow hover:shadow-card"
           >
-            <div className="w-14 h-14 rounded-full bg-primary-fixed text-primary flex items-center justify-center">
-              <CreditCard size={26} />
-            </div>
-            <div className="font-semibold tracking-editorial">Scan your insurance card</div>
-            <div className="text-xs text-text-muted px-6 text-center">
+            <CreditCard size={30} strokeWidth={1.5} className="mb-2 text-primary" aria-hidden />
+            <div className="text-[19px] font-medium tracking-editorial">Scan your insurance card</div>
+            <div className="max-w-xs text-center text-[15px] leading-relaxed text-text-muted">
               We'll read the fields automatically.
             </div>
           </button>
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="self-center inline-flex items-center gap-1 text-sm text-text-muted underline underline-offset-2 px-3 py-1"
+            className="btn btn-quiet self-center"
           >
-            <ImagePlus size={14} /> or upload a photo
+            <ImagePlus size={16} aria-hidden /> Upload a photo instead
           </button>
         </>
       )}
 
       {busy && (
-        <div className="w-full rounded-lg bg-primary-fixed/40 py-10 flex flex-col items-center gap-3">
+        <div className="slab flex w-full flex-col items-center gap-3 py-12">
           <Loader2 size={32} className="animate-spin text-primary" />
-          <div className="text-sm text-primary font-medium">Reading your card…</div>
+          <div className="text-[17px] font-medium">Reading your card</div>
         </div>
       )}
 
       {preview && !busy && (
         <div className="relative">
-          <img src={preview} alt="Insurance card" className="w-full rounded-lg shadow-soft" />
+          <img src={preview} alt="Insurance card" className="w-full rounded-xl shadow-soft" />
           <div className="absolute top-3 right-3 flex gap-2">
             <button
               type="button"
               onClick={openPrimaryCamera}
-              className="bg-surface-lowest/90 backdrop-blur w-10 h-10 rounded-full flex items-center justify-center shadow-soft"
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-surface-lowest shadow-card"
               aria-label="Rescan"
             >
               <RefreshCw size={18} />
@@ -148,7 +146,7 @@ export function InsuranceScanner({ hospitalId, value, onChange, onSkip }: Props)
                 onChange(null);
                 setError(null);
               }}
-              className="bg-surface-lowest/90 backdrop-blur w-10 h-10 rounded-full flex items-center justify-center shadow-soft"
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-surface-lowest shadow-card"
               aria-label="Remove"
             >
               <X size={18} />
@@ -158,7 +156,7 @@ export function InsuranceScanner({ hospitalId, value, onChange, onSkip }: Props)
       )}
 
       {error && !busy && (
-        <div className="p-3 rounded-md bg-error-container text-error text-sm">{error}</div>
+        <div className="rounded-xl bg-error-container px-4 py-3 text-[15px] text-error">{error}</div>
       )}
 
       {scanned && !busy && (
@@ -191,9 +189,9 @@ export function InsuranceScanner({ hospitalId, value, onChange, onSkip }: Props)
         <button
           type="button"
           onClick={onSkip}
-          className="text-sm text-text-muted underline self-center h-10 px-2"
+          className="btn btn-quiet self-center"
         >
-          Skip — I don't have it on me
+          Skip, I don't have it with me
         </button>
       )}
 
@@ -231,15 +229,14 @@ function Row({
   onChange: (v: string) => void;
 }) {
   return (
-    <div>
-      <div className="text-[11px] uppercase tracking-[0.14em] text-text-muted mb-1">{label}</div>
+    <label className="block">
+      <span className="label mb-1.5 block">{label}</span>
       <input
         type="text"
         value={value ?? ""}
         onChange={(e) => onChange(e.target.value)}
-        placeholder="—"
-        className="w-full h-11 px-3 rounded-md bg-surface-lowest shadow-soft ring-1 ring-line focus:ring-primary focus:ring-2 text-base outline-none transition-all"
+        className="field field-lg w-full"
       />
-    </div>
+    </label>
   );
 }

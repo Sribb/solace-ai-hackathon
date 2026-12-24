@@ -1,28 +1,25 @@
-import { motion } from "framer-motion";
 import type { ComfortAction } from "../../types";
 
 type Props = { actions: ComfortAction[] };
 
-/** Editorial clinical style. No emoji. Numbered index chip on the left. */
+/** Things the patient can do while they wait, in order. */
 export function ComfortProtocol({ actions }: Props) {
+  if (!actions.length) return null;
   return (
-    <ol className="flex flex-col gap-3">
+    <ol className="slab flex flex-col gap-2 p-2">
       {actions.map((action, i) => (
-        <motion.li
-          key={`${action.title}-${i}`}
-          initial={{ opacity: 0, y: 6 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.3, delay: i * 0.06 }}
-          className="bg-surface-lowest rounded-lg shadow-soft p-5 flex gap-4"
-        >
-          <div className="w-8 h-8 shrink-0 rounded-full bg-primary-fixed text-primary font-bold tracking-editorial flex items-center justify-center text-sm">
+        <li key={`${action.title}-${i}`} className="panel flex gap-4 p-4">
+          <span
+            aria-hidden
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded bg-primary-fixed text-[15px] font-semibold text-primary"
+          >
             {i + 1}
+          </span>
+          <div>
+            <div className="text-[17px] font-medium leading-snug tracking-editorial">{action.title}</div>
+            <div className="mt-1 text-[15px] leading-relaxed text-text-muted">{action.instruction}</div>
           </div>
-          <div className="flex flex-col gap-1">
-            <div className="font-bold tracking-editorial text-base leading-snug">{action.title}</div>
-            <div className="text-[15px] text-ink/90 leading-relaxed">{action.instruction}</div>
-          </div>
-        </motion.li>
+        </li>
       ))}
     </ol>
   );

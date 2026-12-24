@@ -1,220 +1,153 @@
-"""Workflow CRUD + catalog endpoints (clinician-auth)."""
+"""Workflows: the menu of events and steps, saving them, and trying one out safely."""
 from __future__ import annotations
 
-import logging
 import secrets
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from lib.auth import audit, require_clinician
-from services.workflows import actions, engine, phi, storage, templates, triggers
-
-log = logging.getLogger(__name__)
+from services.workflows import actions, engine, ideas, phi, storage, triggers
 
 router = APIRouter()
 
+_ADDRESSES = {"webhook_url", "url", "to"}  # where a step sends to, not what it says
 
-@router.get("/workflows/catalog")
-def catalog(
-    hospital_id: str = Path(...),
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    """One call returns everything the workflow editor needs to render:
-    available triggers, available actions (with field schemas), and the
-    template list."""
-    audit(caller, "workflows.catalog")
+
+class Step(BaseModel):
+    type: str = Field(..., max_length=40)
+    config: dict[str, str] = Field(default_factory=dict, max_length=10)
+
+    @field_validator("config")
+    @classmethod
+    def _not_too_long(cls, config: dict[str, str]) -> dict[str, str]:
+        if any(len(v) > 4000 for v in config.values()):
+            raise ValueError("Keep each box under 4,000 characters")
+        return config
+
+
+class WorkflowBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(..., max_length=120)
+    trigger: str = Field(..., max_length=40)
+    enabled: bool = False
+    filters: dict[str, int] = Field(default_factory=dict, max_length=1)
+    steps: list[Step] = Field(..., max_length=engine.MAX_STEPS)
+
+
+def _bad(message: str) -> HTTPException:
+    return HTTPException(status_code=400, detail=message)
+
+
+def _check(body: WorkflowBody) -> dict[str, Any]:
+    """The workflow as it will be saved. One that's off may still have empty boxes."""
+    if not body.name.strip():
+        raise _bad("Give it a name.")
+    trigger = triggers.by_name(body.trigger)
+    if not trigger:
+        raise _bad("Choose what should set it off.")
+    if not body.steps:
+        raise _bad("Add at least one step.")
+    if any(key != "patient.esi_level_lte" or not 1 <= level <= 5 for key, level in body.filters.items()):
+        raise _bad("Choose which patients it's for.")
+    for number, step in enumerate(body.steps, start=1):
+        action = actions.by_type(step.type)
+        if not action:
+            raise _bad(f"Step {number} no longer exists. Remove it or choose another.")
+        if action.needs_chart and not trigger.has_chart:
+            raise _bad(f"Step {number} needs a patient's chart, and a booking doesn't have one yet.")
+        words = {k: v for k, v in step.config.items() if k not in _ADDRESSES}
+        if action.leaves and not phi.validate_no_phi({"steps": [{"config": words}]})[0]:
+            raise _bad(f"Step {number} has a name, phone number or other personal detail in it. "
+                       "Take it out, because this step sends its words outside Solace.")
+        if body.enabled and (problem := actions.problem(action, step.config)):
+            raise _bad(f"Step {number} isn't ready. {problem}")
     return {
-        "triggers": triggers.to_public_list(),
-        "actions": actions.to_public_list(),
-        "templates": [
-            {"id": t["id"], "label": t["label"], "description": t["description"],
-             "trigger": t["trigger"]}
-            for t in templates.TEMPLATES
-        ],
+        "name": body.name.strip(), "trigger": body.trigger, "enabled": body.enabled,
+        "filters": body.filters if trigger.sample_level is not None else {},
+        "steps": [s.model_dump() for s in body.steps],
     }
 
 
+def _mine(workflow_id: str, hospital_id: str) -> dict[str, Any]:
+    found = storage.get(workflow_id)
+    if not found or found.get("hospital_id") != hospital_id:
+        raise HTTPException(status_code=404, detail="We couldn't find that workflow.")
+    return found
+
+
+@router.get("/workflows/catalog")
+def catalog(hospital_id: str = Path(...), caller: dict = Depends(require_clinician)) -> dict[str, Any]:
+    """Everything the editor offers: events, steps that work on this server, and ideas."""
+    audit(caller, "workflows.catalog")
+    return {"triggers": triggers.to_public_list(), "actions": actions.to_public_list(), "ideas": ideas.to_public_list()}
+
+
 @router.get("/workflows")
-def list_workflows(
-    hospital_id: str = Path(...),
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
+def list_workflows(hospital_id: str = Path(...), caller: dict = Depends(require_clinician)) -> dict[str, Any]:
     audit(caller, "workflows.list")
     return {"workflows": storage.list_for_hospital(hospital_id)}
 
 
-class WorkflowBody(BaseModel):
-    name: str
-    trigger: str
-    enabled: bool = True
-    filters: dict | None = None
-    steps: list[dict] = []
-
-
 @router.post("/workflows")
 def create_workflow(
-    hospital_id: str = Path(...),
-    body: WorkflowBody | None = None,
-    caller: dict = Depends(require_clinician),
+    hospital_id: str = Path(...), body: WorkflowBody = ..., caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
-    if body is None or not body.name.strip() or not body.trigger:
-        raise HTTPException(status_code=400, detail="name + trigger required")
-    if not triggers.by_name(body.trigger):
-        raise HTTPException(status_code=400, detail=f"unknown trigger '{body.trigger}'")
-    _validate_steps(body.steps)
-    _validate_no_phi(body.steps, body.filters)
-    audit(caller, "workflows.create")
-
-    workflow_id = f"wf-{secrets.token_urlsafe(10)}"
     record = {
-        "workflow_id": workflow_id,
-        "hospital_id": hospital_id,
-        "name": body.name.strip(),
-        "trigger": body.trigger,
-        "enabled": body.enabled,
-        "filters": body.filters or {},
-        "steps": body.steps,
-        "fire_count": 0,
+        **_check(body), "workflow_id": f"wf-{secrets.token_urlsafe(10)}", "hospital_id": hospital_id,
         "created_by": caller.get("name", ""),
     }
+    audit(caller, "workflows.create")
     storage.put(record)
-    return {"success": True, "workflow": record}
+    return {"workflow": record}
 
 
 @router.put("/workflows/{workflow_id}")
 def update_workflow(
-    hospital_id: str = Path(...),
-    workflow_id: str = Path(...),
-    body: WorkflowBody | None = None,
+    hospital_id: str = Path(...), workflow_id: str = Path(...), body: WorkflowBody = ...,
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
-    if body is None:
-        raise HTTPException(status_code=400, detail="body required")
-    existing = storage.get(workflow_id)
-    if not existing or existing.get("hospital_id") != hospital_id:
-        raise HTTPException(status_code=404, detail="workflow not found")
-    if not triggers.by_name(body.trigger):
-        raise HTTPException(status_code=400, detail=f"unknown trigger '{body.trigger}'")
-    _validate_steps(body.steps)
-    _validate_no_phi(body.steps, body.filters)
+    record = {**_mine(workflow_id, hospital_id), **_check(body)}
     audit(caller, "workflows.update", patient_id=workflow_id)
-    existing.update({
-        "name": body.name.strip(),
-        "trigger": body.trigger,
-        "enabled": body.enabled,
-        "filters": body.filters or {},
-        "steps": body.steps,
-    })
-    storage.put(existing)
-    return {"success": True, "workflow": existing}
+    storage.put(record)
+    return {"workflow": record}
 
 
 @router.delete("/workflows/{workflow_id}")
 def delete_workflow(
-    hospital_id: str = Path(...),
-    workflow_id: str = Path(...),
-    caller: dict = Depends(require_clinician),
+    hospital_id: str = Path(...), workflow_id: str = Path(...), caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
-    existing = storage.get(workflow_id)
-    if not existing or existing.get("hospital_id") != hospital_id:
-        raise HTTPException(status_code=404, detail="workflow not found")
+    _mine(workflow_id, hospital_id)
     audit(caller, "workflows.delete", patient_id=workflow_id)
     storage.delete(workflow_id)
     return {"success": True}
 
 
-class TestBody(BaseModel):
-    workflow_id: str | None = None
-    workflow: dict | None = None  # for testing an unsaved draft
+class PreviewBody(BaseModel):
+    trigger: str = Field(..., max_length=40)
+    steps: list[Step] = Field(..., max_length=engine.MAX_STEPS)
 
 
-@router.post("/workflows/test")
-def test_workflow(
-    hospital_id: str = Path(...),
-    body: TestBody | None = None,
-    caller: dict = Depends(require_clinician),
+@router.post("/workflows/preview")
+def preview(
+    hospital_id: str = Path(...), body: PreviewBody = ..., caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
-    """Dry-run a workflow against the trigger's sample context. Useful in the
-    editor to see what would happen without firing the real event."""
-    audit(caller, "workflows.test")
-    wf = None
-    if body and body.workflow_id:
-        wf = storage.get(body.workflow_id)
-    if not wf and body and body.workflow:
-        wf = body.workflow
-    if not wf:
-        raise HTTPException(status_code=400, detail="workflow_id or workflow required")
-    trig = triggers.by_name(wf.get("trigger", ""))
-    if not trig:
-        raise HTTPException(status_code=400, detail="trigger missing on workflow")
-    context = {**trig.sample_context, "trigger": trig.name, "test_mode": True}
-    results = []
-    for step in wf.get("steps") or []:
-        if not isinstance(step, dict):
+    """What each step would say, filled in with made-up details. Sends and saves nothing."""
+    audit(caller, "workflows.preview")
+    trigger = triggers.by_name(body.trigger)
+    if not trigger:
+        raise _bad("Choose what should set it off.")
+    blanks = triggers.samples(trigger)
+    steps = []
+    for step in body.steps:
+        action = actions.by_type(step.type)
+        if not action:
+            steps.append({"label": "", "text": "", "problem": "This step no longer exists. Remove it or choose another."})
             continue
-        r = actions.run(step.get("type", ""), step.get("config") or {}, context)
-        results.append({"step_type": step.get("type"), "result": r})
-    return {"context": context, "results": results}
-
-
-class FromTemplateBody(BaseModel):
-    template_id: str
-
-
-@router.post("/workflows/from-template")
-def from_template(
-    hospital_id: str = Path(...),
-    body: FromTemplateBody | None = None,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    if body is None:
-        raise HTTPException(status_code=400, detail="template_id required")
-    tpl = templates.by_id(body.template_id)
-    if not tpl:
-        raise HTTPException(status_code=404, detail="template not found")
-    audit(caller, "workflows.from_template")
-    workflow_id = f"wf-{secrets.token_urlsafe(10)}"
-    record = {
-        "workflow_id": workflow_id,
-        "hospital_id": hospital_id,
-        "name": tpl["label"],
-        "trigger": tpl["trigger"],
-        "enabled": False,  # disabled by default — admin fills missing fields then enables
-        "filters": tpl.get("filters") or {},
-        "steps": tpl["steps"],
-        "fire_count": 0,
-        "from_template": tpl["id"],
-        "created_by": caller.get("name", ""),
-    }
-    storage.put(record)
-    return {"success": True, "workflow": record}
-
-
-# --- helpers ----------------------------------------------------------------
-
-
-def _validate_steps(steps: list[dict]) -> None:
-    if not isinstance(steps, list):
-        raise HTTPException(status_code=400, detail="steps must be a list")
-    for i, s in enumerate(steps):
-        if not isinstance(s, dict) or not s.get("type"):
-            raise HTTPException(status_code=400, detail=f"step {i} missing type")
-        if not actions.by_type(s["type"]):
-            raise HTTPException(status_code=400, detail=f"step {i} unknown type '{s['type']}'")
-
-
-def _validate_no_phi(steps: list[dict], filters: dict | None) -> None:
-    """PHI-safety gate — reject any workflow whose step configs or filters
-    reference a PHI context path or hard-code a literal PHI signature."""
-    safe, findings = phi.validate_no_phi({"steps": steps, "filters": filters or {}})
-    if not safe:
-        raise HTTPException(
-            status_code=422,
-            detail=f"workflow rejected — PHI-leaking step template(s): {findings}",
-        )
-
-
-# Re-export for the route hooks below
-fire = engine.fire
+        steps.append({
+            "label": action.label, "text": actions.preview(action, step.config, blanks),
+            "problem": actions.problem(action, step.config),
+        })
+    return {"steps": steps}

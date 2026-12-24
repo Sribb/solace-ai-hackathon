@@ -16,84 +16,52 @@ export const CLINICIAN_DASHBOARD_TOUR: TourDefinition = {
   steps: [
     {
       id: "intro",
-      title: "Welcome to the Clinician Terminal",
-      body: "A two-minute walkthrough of the triage queue, the ESI acuity model, and the clinical tools. You can dismiss any time and restart from the help button.",
+      title: "Welcome to Solace",
+      body: "This takes about a minute. It shows you the waiting room and where everything lives. You can skip it and come back any time.",
     },
     {
       id: "stats",
-      title: "At-a-glance load",
-      body: "Live counts of waiting patients, active pain alarms, average wait, and the share of cases already refined by the bedside model. Refreshes every few seconds.",
+      title: "Your shift at a glance",
+      body: "How many people are waiting, who is in more pain, and how long the wait is. It updates on its own every few seconds.",
       anchor: "stat-strip",
       placement: "bottom",
     },
     {
       id: "queue",
-      title: "The patient queue",
-      body: "Every patient who has checked in, ordered by acuity. Each card shows the provisional ESI badge from the self-serve intake. Select a card to open the full chart.",
+      title: "Who needs you first",
+      body: "Everyone who has checked in, sorted by need. The number is their priority: 1 is the most urgent, 5 the least. Pick a person to open their chart.",
       anchor: "patient-queue",
       placement: "top",
     },
     {
-      id: "esi",
-      title: "ESI triage badge and SHAP",
-      body: "Open any patient to see the ESI acuity level, model confidence, and a SHAP breakdown of exactly which findings drove the score. Burnt-amber bars push acuity up, green bars pull it down.",
-      anchor: "queue-sidebar",
-      placement: "right",
-    },
-    {
       id: "refine",
-      title: "Two-stage refine triage",
-      body: "The intake score is provisional. Once you take bedside vitals (HR, BP, respiratory rate, SpO2) the ML ensemble refines the ESI and unlocks the qSOFA, SIRS, shock-index, and CV-risk composites.",
-      anchor: "queue-sidebar",
-      placement: "right",
+      title: "Vitals make the score better",
+      body: "The first number comes from what the patient told us. Add their vitals in the chart and Solace scores them again, and shows what changed its mind.",
     },
     {
       id: "nav",
-      title: "Scribe, inbox, letters, and tools",
-      body: "From the sidebar reach the ambient scribe, the inbox and admin tasks, letters and forms, the evidence and early-warning tools, and the wider operations suite.",
+      title: "Everything else is here",
+      body: "Notes, messages, letters and clinical tools. This menu stays put as you move around.",
       anchor: "admin-nav",
       placement: "right",
     },
     {
       id: "qr",
-      title: "Patient check-in QR",
-      body: "Display this QR for patients to scan and start their own voice or text intake. New arrivals appear in the queue automatically.",
+      title: "How patients check in",
+      body: "They scan this code with their phone. Open it full screen to show it in the waiting room. New people appear in your list on their own.",
       anchor: "checkin-qr",
       placement: "right",
     },
     {
       id: "help",
-      title: "Restart any time",
-      body: "Tap the help button in the top-right corner whenever you want to replay this tour.",
+      title: "See this again",
+      body: "Press this button whenever you want the tour back.",
       anchor: "tour-launcher",
       placement: "left",
     },
   ],
 };
 
-/**
- * Patient-side first-run help. Intentionally short and modal-only (no anchors):
- * the intake is a focused, full-screen flow on a phone, so a centred card is the
- * least disruptive way to set expectations and the clinician-disclaimer.
- */
-export const PATIENT_INTAKE_TOUR: TourDefinition = {
-  id: "patient-intake-v1",
-  label: "How check-in works",
-  steps: [
-    {
-      id: "voice-or-text",
-      title: "Tell us what brings you in",
-      body: "You can describe your symptoms by voice or by typing. Take your time and say it in your own words, in your own language.",
-    },
-    {
-      id: "not-a-clinician",
-      title: "This does not replace a clinician",
-      body: "Solace helps the care team prepare for your visit. It is not medical advice and does not replace seeing a clinician. If this is an emergency, call your local emergency number.",
-    },
-  ],
-};
-
 export const TOUR_REGISTRY: Record<string, TourDefinition> = {
   [CLINICIAN_DASHBOARD_TOUR.id]: CLINICIAN_DASHBOARD_TOUR,
-  [PATIENT_INTAKE_TOUR.id]: PATIENT_INTAKE_TOUR,
 };

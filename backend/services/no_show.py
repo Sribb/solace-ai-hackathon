@@ -370,7 +370,7 @@ def predict(
         "synthetic": True,
         "caveat": (
             "Risk score from a model trained on SYNTHETIC scheduling data. "
-            "Real-world calibration will differ — recalibrate on the hospital's "
+            "Real-world calibration will differ: recalibrate on the hospital's "
             "own historical appointments before operational use."
         ),
         "features": feats,

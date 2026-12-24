@@ -17,9 +17,12 @@ Depth added here:
     could not see.
   - Rendered text is structured for direct paste into Epic/Cerner sign-out.
 
+With no AI connected, or if it fails, both come from services/chart_brief.py, which
+reads the same fields off the chart by rule.
+
 Public interface (consumed by routers/clinical_ai.py):
-  - ``ipass(chart_context)``                              -> dict
-  - ``sbar(chart_context, consult_specialty=, reason=)``  -> dict
+  - ``ipass(patient)``                              -> dict
+  - ``sbar(patient, consult_specialty=, reason=)``  -> dict
 """
 from __future__ import annotations
 
@@ -29,26 +32,11 @@ from typing import Any
 
 from lib import claude
 from lib.config import settings
+from services import chart_brief
 
 log = logging.getLogger(__name__)
 
 _MODEL = settings.model_utility
-
-# High-value chart fields. If absent, the handoff is generated but the gap is
-# surfaced so the clinician knows what the model was working without.
-_IPASS_EXPECTED_FIELDS = ("age", "sex", "principal_dx", "hospital_day", "vitals", "medications")
-_SBAR_EXPECTED_FIELDS = ("age", "sex", "principal_dx", "medications", "workup")
-
-
-def _context_gaps(chart_context: dict[str, Any], expected: tuple[str, ...]) -> list[str]:
-    """Return expected fields that are missing or empty in the chart context."""
-    gaps: list[str] = []
-    for field in expected:
-        value = chart_context.get(field) if isinstance(chart_context, dict) else None
-        if value in (None, "", [], {}):
-            gaps.append(field)
-    return gaps
-
 
 _IPASS_SYSTEM = """You are generating an I-PASS handoff sign-out from a chart context.
 
@@ -100,31 +88,35 @@ Rules:
 """
 
 
-def ipass(chart_context: dict[str, Any]) -> dict[str, Any]:
+def _from_chart(data: dict[str, Any], render: Any) -> dict[str, Any]:
+    return {**data, "rendered_text": render(data)}
+
+
+def ipass(patient: dict[str, Any]) -> dict[str, Any]:
     if not claude.available():
-        return {"available": False, "reason": "anthropic_key_missing"}
-    gaps = _context_gaps(chart_context, _IPASS_EXPECTED_FIELDS)
+        return _from_chart(chart_brief.ipass(patient), _render_ipass)
+    context = chart_brief.facts(patient)
     try:
         resp = claude.messages_create(
             model=_MODEL,
             max_tokens=1100,
             system=_IPASS_SYSTEM,
-            messages=[{"role": "user", "content": json.dumps(chart_context)[:6000]}],
+            messages=[{"role": "user", "content": json.dumps(context)[:6000]}],
             purpose="ipass_handoff",
         )
         text = "".join(getattr(b, "text", "") for b in resp.content).strip()
         text = text.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
         data = json.loads(text)
     except Exception as e:
-        log.warning("ipass failed: %s", e)
-        return {"available": False, "error": str(e), "context_gaps": gaps}
+        log.warning("ipass failed, using the chart: %s", e)
+        return _from_chart(chart_brief.ipass(patient), _render_ipass)
     data["available"] = True
-    data["context_gaps"] = gaps
+    data["ai_generated"] = True
+    data["context_gaps"] = chart_brief.missing(context)
     data["critical_action_count"] = sum(
         1 for a in (data.get("action_list") or []) if a.get("priority") == "critical"
     )
-    data["rendered_text"] = _render_ipass(data)
-    return data
+    return _from_chart(data, _render_ipass)
 
 
 def _render_ipass(d: dict[str, Any]) -> str:
@@ -136,11 +128,11 @@ def _render_ipass(d: dict[str, Any]) -> str:
         "Action list:",
     ]
     for a in d.get("action_list") or []:
-        prio = (a.get("priority") or "routine").upper()
-        line = f"  [{prio}] {a.get('action', '')} [{a.get('by_when', '')}, {a.get('responsible', '')}]"
+        first = "Critical: " if a.get("priority") == "critical" else ""
+        line = f"  - {first}{a.get('action', '')} ({a.get('by_when', '')}, {a.get('responsible', '')})"
         contingency = a.get("contingency")
         if contingency:
-            line += f"\n      contingency: {contingency}"
+            line += f"\n    {contingency}"
         lines.append(line)
     anticipated = d.get("anticipated_problems") or []
     if anticipated:
@@ -151,11 +143,15 @@ def _render_ipass(d: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def sbar(chart_context: dict[str, Any], *, consult_specialty: str = "cardiology", reason: str = "") -> dict[str, Any]:
+def sbar(patient: dict[str, Any], *, consult_specialty: str = "cardiology", reason: str = "") -> dict[str, Any]:
+    def by_rule() -> dict[str, Any]:
+        data = chart_brief.sbar(patient, consult_specialty=consult_specialty, reason=reason)
+        return {**data, "rendered_text": _render_sbar(data, consult_specialty)}
+
     if not claude.available():
-        return {"available": False, "reason": "anthropic_key_missing"}
-    gaps = _context_gaps(chart_context, _SBAR_EXPECTED_FIELDS)
-    payload = {"chart": chart_context, "consult_specialty": consult_specialty, "reason": reason}
+        return by_rule()
+    context = chart_brief.facts(patient)
+    payload = {"chart": context, "consult_specialty": consult_specialty, "reason": reason}
     try:
         resp = claude.messages_create(
             model=_MODEL,
@@ -168,10 +164,11 @@ def sbar(chart_context: dict[str, Any], *, consult_specialty: str = "cardiology"
         text = text.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
         data = json.loads(text)
     except Exception as e:
-        log.warning("sbar failed: %s", e)
-        return {"available": False, "error": str(e), "context_gaps": gaps}
+        log.warning("sbar failed, using the chart: %s", e)
+        return by_rule()
     data["available"] = True
-    data["context_gaps"] = gaps
+    data["ai_generated"] = True
+    data["context_gaps"] = chart_brief.missing(context)
     data["consult_specialty"] = consult_specialty
     data["rendered_text"] = _render_sbar(data, consult_specialty)
     return data

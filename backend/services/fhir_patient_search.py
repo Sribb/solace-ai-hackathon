@@ -1,25 +1,14 @@
-"""Real FHIR patient search against a public SMART-on-FHIR sandbox.
+"""Patient search in the hospital's own record system, over FHIR R4.
 
-Default backend is the SMART Health IT public sandbox at
-https://launch.smarthealthit.org/v/r4/fhir — no registration, no auth,
-Synthea-generated realistic patient population. Free for demos and
-integration testing.
-
-Production swap: set EHR_FHIR_BASE_URL + EHR_FHIR_ACCESS_TOKEN to point at
-Epic / Cerner / Athena once SMART backend services + client-credentials grant
-is configured. The function signatures here don't change.
-
-Why this is the right call for Solace today:
-  - Real FHIR R4 wire format (not a mock proxy) — proves the integration story
-  - Synthea data has full longitudinal records: 5-10 years of encounters,
-    realistic problem lists, med history, allergies — so a demo lookup actually
-    pre-fills meaningful data
-  - Zero ops setup — no client_id registration, no JWKS hosting, just HTTP
+There are two ways in. A signed-in clinician's own connection (`conn`, from
+services/ehr_live.py) is used whenever they have one. Without it, set EHR_FHIR_BASE_URL (and EHR_FHIR_ACCESS_TOKEN if it needs one) to turn it on. Until then
+every lookup answers "nothing found" without leaving this server, so a patient's name is never
+sent anywhere. To demo a match with made-up people, point EHR_FHIR_BASE_URL at the public
+SMART Health IT sandbox, https://launch.smarthealthit.org/v/r4/fhir.
 
 Operations:
   - Hard timeout: 6s for primary Patient search, 4s for each follow-on resource
-  - Falls back to {} on any error — the patient intake flow continues regardless
-  - Each fetch is logged with response time so we can spot sandbox latency
+  - Any error reads as "nothing found", so check-in carries on regardless
 """
 from __future__ import annotations
 
@@ -34,9 +23,11 @@ from typing import Any
 
 import httpx
 
+from lib import ehr_directory
+from services import ehr_live, ehr_people
+
 log = logging.getLogger(__name__)
 
-DEFAULT_FHIR_BASE = "https://launch.smarthealthit.org/v/r4/fhir"
 SEARCH_TIMEOUT_S = 6.0
 RESOURCE_TIMEOUT_S = 4.0
 
@@ -68,7 +59,12 @@ AMBIGUITY_MARGIN = 0.12
 
 
 def _base_url() -> str:
-    return os.environ.get("EHR_FHIR_BASE_URL", DEFAULT_FHIR_BASE).rstrip("/")
+    return os.environ.get("EHR_FHIR_BASE_URL", "").strip().rstrip("/")
+
+
+def connected(conn: ehr_live.Connection | None = None) -> bool:
+    """True once there is a record system to ask."""
+    return conn is not None or bool(_base_url())
 
 
 def _auth_header() -> dict[str, str]:
@@ -95,6 +91,7 @@ def match_by_demographics(
     birth_date: str = "",
     gender: str = "",
     phone: str = "",
+    conn: ehr_live.Connection | None = None,
 ) -> dict[str, Any] | None:
     """Search FHIR Patient by name + birthDate and run the identity decision
     engine over the candidates.
@@ -123,7 +120,7 @@ def match_by_demographics(
     if gender:
         params["gender"] = gender.lower()
 
-    bundle = _search("Patient", params)
+    bundle = _search("Patient", params) if conn is None else ehr_people.candidates(conn, family, given, birth_date)
     if not bundle:
         return None
 
@@ -152,7 +149,7 @@ def match_by_demographics(
     if decision["status"] != "matched" or decision["patient"] is None:
         return None
 
-    return _enrich_patient(decision["patient"])
+    return _enrich_patient(decision["patient"], conn)
 
 
 def match_by_member_id(member_id: str, provider_hint: str = "") -> dict[str, Any] | None:
@@ -452,40 +449,83 @@ def _redact_id(value: str) -> str:
 # ----------------------------------------------------------------------------------
 
 
-def _enrich_patient(patient: dict[str, Any]) -> dict[str, Any]:
+def linked_id(chart: dict[str, Any], conn: ehr_live.Connection | None = None) -> str:
+    """The record a chart is linked to in *this* system. IDs repeat between systems, so a
+    link made in one hospital's records would point at a stranger in another's."""
+    made_in = chart.get("ehr_home") or ""
+    here = ehr_directory.home(conn.url) if conn else _base_url()
+    return str(chart.get("ehr_fhir_id") or "").strip() if made_in == here or (not made_in and not conn) else ""
+
+
+def summary(patient: dict[str, Any]) -> dict[str, Any]:
+    """Enough of a Patient to tell two people apart in a list."""
+    dob = patient.get("birthDate") or ""
+    return {
+        "fhir_id": patient.get("id", ""), "name": _hn_to_string(_first_name(patient.get("name") or [])),
+        "dob": dob, "age": _age_from_dob(dob), "sex": _normalize_sex(patient.get("gender") or ""),
+        "mrn": _find_mrn(patient.get("identifier") or []), "phone": _best_phone(patient),
+    }
+
+
+def enrich(patient: dict[str, Any], conn: ehr_live.Connection | None = None) -> dict[str, Any]:
+    return _enrich_patient(patient, conn)
+
+
+def _enrich_patient(patient: dict[str, Any], conn: ehr_live.Connection | None = None) -> dict[str, Any]:
     """Given a FHIR Patient, fetch allergies + meds + problems + encounters in
-    parallel and return the normalized Solace record shape."""
+    parallel and return the normalized Solace record shape.
+
+    `missing` names whatever couldn't be read. An allergy list that failed to load and an
+    empty one look the same otherwise, and only one of them is safe to act on."""
     patient_id = patient.get("id")
     if not patient_id:
-        return _normalize_patient(patient, {}, {}, {}, {})
+        return {**_normalize_patient(patient, {}, {}, {}, {}), "missing": ["allergies", "medications", "conditions", "prior_visits"]}
 
     fetches = {
-        "allergies": ("AllergyIntolerance", {"patient": patient_id, "_count": "20"}),
-        "meds": ("MedicationRequest", {"patient": patient_id, "status": "active", "_count": "20"}),
-        "conditions": ("Condition", {"patient": patient_id, "clinical-status": "active", "_count": "20"}),
-        "encounters": ("Encounter", {"patient": patient_id, "_count": "5", "_sort": "-date"}),
+        "allergies": ("AllergyIntolerance", {"patient": patient_id, "_count": "100"}),
+        "meds": ("MedicationRequest", {"patient": patient_id, "status": "active", "_count": "100"}),
+        "conditions": ("Condition", {"patient": patient_id, "clinical-status": "active", "_count": "100"}),
+        "encounters": ("Encounter", {"patient": patient_id, "_count": "10", "_sort": "-date"}),
     }
     results: dict[str, dict] = {}
     with ThreadPoolExecutor(max_workers=4) as pool:
-        future_to_key = {pool.submit(_search, kind, params): key for key, (kind, params) in fetches.items()}
+        future_to_key = {
+            pool.submit(ehr_live.chart_list, conn, kind, patient_id) if conn else pool.submit(_search, kind, params): key
+            for key, (kind, params) in fetches.items()
+        }
         for fut in as_completed(future_to_key):
             key = future_to_key[fut]
             try:
-                results[key] = fut.result() or {}
+                found = fut.result()
+            except ehr_live.RecordError as e:
+                if e.ended:
+                    raise
+                log.info("couldn't read %s: %s", key, e.status)
+                found = None
             except Exception as e:  # noqa: BLE001
-                log.info("FHIR enrich %s failed: %s", key, e)
-                results[key] = {}
+                log.info("FHIR enrich %s failed: %s", key, type(e).__name__)
+                found = None
+            if found is not None:
+                results[key] = found
 
-    return _normalize_patient(
+    record = _normalize_patient(
         patient,
         results.get("allergies", {}),
         results.get("meds", {}),
         results.get("conditions", {}),
         results.get("encounters", {}),
     )
+    words = {"allergies": "allergies", "meds": "medications", "conditions": "conditions", "encounters": "prior_visits"}
+    record["missing"] = [words[key] for key in fetches if key not in results]
+    # A long list comes in pages. Say when there is more than what we show.
+    record["partial"] = [words[key] for key, found in results.items() if key != "encounters"
+                         and any(link.get("relation") == "next" for link in found.get("link") or [])]
+    return record
 
 
 def _search(resource_type: str, params: dict[str, str]) -> dict[str, Any] | None:
+    if not connected():
+        return None
     url = f"{_base_url()}/{resource_type}"
     try:
         with _client() as c:
@@ -533,7 +573,7 @@ def _normalize_patient(
         "age": _age_from_dob(dob),
         "sex": _normalize_sex(gender),
         "phone": phone,
-        "blood_type": "—",
+        "blood_type": "",
         "height_cm": None,
         "weight_kg": None,
         "bmi": None,
@@ -547,7 +587,7 @@ def _normalize_patient(
         "social_history": "",
         "immunizations": [],
         "prior_visits": _prior_visits(encounters_bundle),
-        "source": "fhir_sandbox",
+        "source": "hospital_record",
     }
     return record
 
@@ -639,6 +679,8 @@ def _allergies(bundle: dict) -> list[str]:
     out: list[str] = []
     for e in bundle.get("entry", []) or []:
         r = e.get("resource") or {}
+        if r.get("resourceType", "AllergyIntolerance") != "AllergyIntolerance" or _over(r):
+            continue
         substance = (r.get("code") or {}).get("text") or _coding_display(r.get("code") or {})
         if substance and substance.lower() not in {"none", "nka", "nkda"}:
             out.append(substance)
@@ -649,7 +691,11 @@ def _medications(bundle: dict) -> list[str]:
     out: list[str] = []
     for e in bundle.get("entry", []) or []:
         r = e.get("resource") or {}
+        # Asked for the active ones, but a system that can't filter sends them all.
+        if r.get("resourceType", "MedicationRequest") != "MedicationRequest" or r.get("status", "active") not in ("active", "on-hold"):
+            continue
         med = (r.get("medicationCodeableConcept") or {}).get("text") or _coding_display(r.get("medicationCodeableConcept") or {})
+        med = med or str((r.get("medicationReference") or {}).get("display") or "")  # how Epic names them
         if med:
             out.append(med)
     return out
@@ -659,8 +705,11 @@ def _conditions(bundle: dict) -> list[str]:
     out: list[str] = []
     for e in bundle.get("entry", []) or []:
         r = e.get("resource") or {}
+        if r.get("resourceType", "Condition") != "Condition" or _over(r):
+            continue
         cond = (r.get("code") or {}).get("text") or _coding_display(r.get("code") or {})
-        if cond:
+        cond = re.sub(r" \((disorder|finding|situation)\)$", "", cond)  # the code book's own label
+        if cond and cond not in out:  # the same diagnosis is on the list once per visit in some systems
             out.append(cond)
     return out
 
@@ -669,6 +718,8 @@ def _prior_visits(bundle: dict) -> list[dict]:
     out: list[dict] = []
     for e in bundle.get("entry", []) or []:
         r = e.get("resource") or {}
+        if r.get("status") in ("planned", "cancelled", "entered-in-error"):
+            continue  # it hasn't happened, or never did
         period = r.get("period") or {}
         type_text = ""
         if r.get("type"):
@@ -681,11 +732,21 @@ def _prior_visits(bundle: dict) -> list[dict]:
             "date": (period.get("start") or "")[:10],
             "type": type_text or "Encounter",
             "facility": _ref_display(r.get("serviceProvider")),
-            "chief_complaint": reason or "—",
+            "chief_complaint": reason,
             "disposition": str(r.get("status") or ""),
             "note": "",
         })
-    return out
+    # Not every system can send the newest first.
+    return sorted(out, key=lambda v: v["date"], reverse=True)[:10]
+
+
+def _over(resource: dict) -> bool:
+    """True for an allergy or condition marked resolved, inactive or entered by mistake."""
+    def codes(field: str) -> set[str]:
+        return {str(c.get("code")) for c in (resource.get(field) or {}).get("coding") or []}
+
+    return bool(codes("clinicalStatus") & {"inactive", "resolved", "remission"}
+                or codes("verificationStatus") & {"entered-in-error", "refuted"})
 
 
 def _coding_display(field: dict) -> str:

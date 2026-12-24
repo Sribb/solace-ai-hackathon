@@ -209,7 +209,9 @@ def generate(
         "conformal": differential.conformal_sets([]),
     }
     if not claude.available():
-        return empty
+        # The don't-miss library needs no model, so the list a clinician must rule out still comes back.
+        red_flags = differential.match_red_flags(f"{transcript} {chief_complaint}")
+        return {**empty, "red_flags": red_flags}
 
     prompt = _build_prompt(transcript, chief_complaint, medical_info, specialty, vitals)
 
@@ -237,7 +239,7 @@ def generate(
                 "diagnosis": rf["diagnosis"],
                 "icd10": rf["icd10"],
                 "weight": 0.05,
-                "supporting": ["red-flag canon match — verify by exam/test"],
+                "supporting": ["on the don't-miss list for this complaint; check by exam or test"],
                 "refuting": [],
                 "discriminator": "rule out per institutional pathway",
                 "reasoning": (

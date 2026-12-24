@@ -17,7 +17,6 @@ The packet contains:
 
 Public surface:
   - assemble_packet(...)       -> full structured packet (signature stable)
-  - to_da_vinci_claim(packet)  -> single FHIR Claim resource (signature stable)
   - to_da_vinci_bundle(packet) -> full PAS collection Bundle for Claim/$submit
   - to_human_packet(packet)    -> PDF-ready ordered human packet
   - check_completeness(...)    -> payer-reject-prone missing-field audit
@@ -28,6 +27,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -35,6 +35,7 @@ from typing import Any
 
 from lib import claude
 from lib.config import settings
+from lib.content_guard import without_names
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +68,9 @@ with dates/durations if present, and why they were insufficient",
   "expected_outcome": "1 line on the clinical goal of the requested service"
 }
 """
+
+# The model writes about this person. We put the real name in when the letter comes back.
+_STAND_IN = "[PATIENT]"
 
 _SYSTEM_LMN = """You write a formal Letter of Medical Necessity for a prior-authorization \
 submission. The letter is addressed to the payer's medical director. Return JSON only.
@@ -145,6 +149,7 @@ def assemble_packet(
     provider: dict[str, Any],
     include_lmn: bool = True,
     prior_treatments: list[dict[str, Any]] | None = None,
+    urgency: str = "routine",
 ) -> dict[str, Any]:
     """Assemble the full PA packet.
 
@@ -157,27 +162,36 @@ def assemble_packet(
                           "outcome": "no sustained relief"}. Folded into the prompt
                          and surfaced verbatim in the packet for the completeness check.
     """
-    prior_treatments = prior_treatments or []
+    prior_treatments = [t for t in prior_treatments or [] if (t.get("name") or "").strip()]
 
     narrative: dict[str, Any] = {}
     lmn: dict[str, Any] = {}
+    patient_name = (
+        patient.get("name")
+        or f"{patient.get('first_name', '')} {patient.get('last_name', '')}".strip()
+    )
 
     if not claude.available():
+        tried = "; ".join(
+            ", ".join(str(t[k]) for k in ("name", "dates", "outcome") if t.get(k)) for t in prior_treatments)
         narrative = {
             "diagnosis_summary": diagnosis,
             "service_summary": requested_service,
-            "clinical_rationale": "(AI rationale unavailable; please complete manually)",
-            "alternatives_tried": "",
+            # The clinician's own note, unedited. Nothing is written on their behalf.
+            "clinical_rationale": note_text.strip(),
+            "alternatives_tried": tried,
             "conservative_care": "",
             "guidelines_cited": [],
             "supporting_evidence_quotes": [],
-            "urgency": "routine",
             "expected_outcome": "",
         }
-        lmn = {"letter_body": "(Letter of Medical Necessity unavailable; please complete manually)"}
+        lmn = {"letter_body": "\n\n".join(x for x in (
+            f"I am writing to ask for approval of {requested_service}" + (f" for {diagnosis}." if diagnosis else "."),
+            note_text.strip(), f"Already tried: {tried}." if tried else "",
+            "I am available to speak with your medical reviewer.") if x)}
     else:
         base_payload = {
-            "note": note_text,
+            "note": without_names(note_text, patient_name),
             "diagnosis": diagnosis,
             "icd10": icd10,
             "requested_service": requested_service,
@@ -193,16 +207,15 @@ def assemble_packet(
 
         def _do_lmn() -> dict[str, Any]:
             lmn_payload = dict(base_payload)
-            lmn_payload["patient_name"] = (
-                patient.get("name")
-                or f"{patient.get('first_name', '')} {patient.get('last_name', '')}".strip()
-            )
+            lmn_payload["patient_name"] = _STAND_IN
             lmn_payload["payer_name"] = payer.get("name", "")
             lmn_payload["provider_name"] = provider.get("name", "")
-            return _claude_json(
+            lmn = _claude_json(
                 system=_SYSTEM_LMN, payload=lmn_payload,
                 max_tokens=1400, purpose="pa_lmn",
             )
+            body = str((lmn or {}).get("letter_body") or "").replace(_STAND_IN, patient_name or "the patient")
+            return {**lmn, "letter_body": body} if body else lmn
 
         tasks: dict[str, Any] = {"narrative": _do_narrative}
         if include_lmn:
@@ -218,14 +231,12 @@ def assemble_packet(
                     log.warning("pa_packet %s generation failed: %s", key, e)
                     results[key] = None
 
-        narrative = results.get("narrative") or {"clinical_rationale": "(rationale generation failed)"}
+        narrative = results.get("narrative") or {"clinical_rationale": note_text.strip()}
         if include_lmn:
-            lmn = results.get("lmn") or {"letter_body": "(Letter of Medical Necessity generation failed)"}
+            lmn = results.get("lmn") or {"letter_body": note_text.strip()}
 
-    patient_name = (
-        patient.get("name")
-        or f"{patient.get('first_name', '')} {patient.get('last_name', '')}".strip()
-    )
+    # How urgent it is comes from the person asking, never from a model.
+    narrative["urgency"] = urgency
 
     packet: dict[str, Any] = {
         "packet_id": str(uuid.uuid4()),
@@ -252,11 +263,6 @@ def assemble_packet(
         "prior_treatments": prior_treatments,
         "narrative": narrative,
         "letter_of_medical_necessity": lmn if include_lmn else {},
-        "submission_channels": [
-            {"channel": "da_vinci_pas", "status": "ready", "endpoint_hint": "FHIR Bundle POST to Claim/$submit"},
-            {"channel": "surescripts_completepa", "status": "ready" if _is_ndc(cpt_or_hcpcs_or_ndc) else "n/a"},
-            {"channel": "payer_portal_pdf", "status": "ready"},
-        ],
     }
     # Self-audit: attach the completeness check so callers always see reject risk.
     packet["completeness"] = check_completeness(packet)
@@ -290,115 +296,82 @@ def _code_system_label(code: str | None) -> str:
 def check_completeness(packet: dict[str, Any]) -> dict[str, Any]:
     """Audit a packet for the fields payers most often reject PA requests over.
 
-    Returns:
-      {
-        "ready_to_submit": bool,     # False if any blocker
-        "blockers":  [ {field, message, fix} ],   # will be rejected without these
-        "warnings":  [ {field, message, fix} ],   # commonly cause RFI / pend
-        "score": 0..100,             # rough submission-readiness score
-      }
+    Returns {"ready_to_submit", "blockers", "warnings", "checked_at"}. A blocker gets the
+    request rejected. A warning usually gets it sent back with questions. Each one is
+    {"field", "message", "fix"} in words a clinician can act on.
     """
     patient = packet.get("patient") or {}
     payer = packet.get("payer") or {}
     provider = packet.get("provider") or {}
     request = packet.get("request") or {}
     narrative = packet.get("narrative") or {}
-    lmn = packet.get("letter_of_medical_necessity") or {}
-    prior = packet.get("prior_treatments") or []
-
     blockers: list[dict[str, str]] = []
     warnings: list[dict[str, str]] = []
 
-    def blk(field: str, message: str, fix: str) -> None:
+    def text(source: dict[str, Any], key: str) -> str:
+        return str(source.get(key) or "").strip()
+
+    def need(field: str, message: str, fix: str) -> None:
         blockers.append({"field": field, "message": message, "fix": fix})
 
-    def wrn(field: str, message: str, fix: str) -> None:
+    def helps(field: str, message: str, fix: str) -> None:
         warnings.append({"field": field, "message": message, "fix": fix})
 
-    # --- Identity / eligibility (top denial cause: member mismatch) ---
-    if not (patient.get("name") or "").strip():
-        blk("patient.name", "Patient name is missing.", "Add the patient's full legal name.")
-    if not patient.get("dob"):
-        blk("patient.dob", "Patient date of birth is missing.",
-            "Add DOB; payers reject on member identity mismatch without it.")
-    if not (patient.get("member_id") or "").strip():
-        blk("patient.member_id", "Insurance member ID is missing.",
-            "Add the subscriber/member ID exactly as printed on the card.")
-    if not patient.get("sex"):
-        wrn("patient.sex", "Patient sex/gender is missing.",
-            "Add sex; some payer edits require it for the FHIR Patient resource.")
+    # Who the patient and the insurer are. A mismatch here is the most common rejection.
+    if not text(patient, "name"):
+        need("patient.name", "The patient's name is missing.", "Use their full legal name.")
+    if not text(patient, "dob"):
+        need("patient.dob", "The date of birth is missing.", "Insurers match people by it.")
+    if not text(patient, "member_id"):
+        need("patient.member_id", "The member ID is missing.", "Copy it exactly from the insurance card.")
+    if not text(payer, "name"):
+        need("payer.name", "The insurer is missing.", "Add the name on the card.")
 
-    # --- Payer ---
-    if not (payer.get("name") or "").strip():
-        blk("payer.name", "Payer name is missing.", "Add the insurer name.")
-    if not (payer.get("payer_id") or payer.get("id")):
-        wrn("payer.payer_id", "Payer ID / plan ID is missing.",
-            "Add the payer ID so the Bundle routes to the correct insurer.")
-
-    # --- Provider (NPI is a hard reject field) ---
-    npi = str(provider.get("npi") or "").replace("-", "").strip()
+    # Who is asking.
+    npi = re.sub(r"[\s-]", "", text(provider, "npi"))
+    if not text(provider, "name"):
+        need("provider.name", "Your name is missing.", "Add the clinician who is ordering this.")
     if not npi:
-        blk("provider.npi", "Ordering provider NPI is missing.",
-            "Add the 10-digit NPI; PA requests reject without an identifiable provider.")
-    elif not (npi.isdigit() and len(npi) == 10):
-        blk("provider.npi", f"Provider NPI '{npi}' is not a valid 10-digit NPI.",
-            "Correct the NPI to exactly 10 digits.")
-    if not (provider.get("name") or "").strip():
-        blk("provider.name", "Ordering provider name is missing.", "Add the provider's name.")
-    if not (provider.get("tax_id") or provider.get("tin")):
-        wrn("provider.tax_id", "Billing Tax ID / TIN is missing.",
-            "Add the group TIN; many payers pend the claim for it.")
+        need("provider.npi", "Your NPI is missing.", "Add your 10-digit number.")
+    elif not _valid_npi(npi):
+        need("provider.npi", "That NPI isn't a real number.", "Check the 10 digits for a typo.")
 
-    # --- Coding (mismatched / missing codes are a top-3 reject reason) ---
-    if not (request.get("icd10") or "").strip():
-        blk("request.icd10", "ICD-10 diagnosis code is missing.", "Add a specific ICD-10-CM code.")
+    # What is being asked for.
+    if not text(request, "icd10"):
+        need("request.icd10", "The diagnosis code is missing.", "Add the ICD-10 code.")
     elif not _looks_like_icd10(request.get("icd10")):
-        wrn("request.icd10", f"'{request.get('icd10')}' does not look like a valid ICD-10-CM code.",
-            "Verify the code format (letter + digits, e.g. M54.50).")
-    if not (request.get("code") or "").strip():
-        blk("request.code", "Procedure/service code (CPT/HCPCS/NDC) is missing.",
-            "Add the code for the requested service.")
+        need("request.icd10", f"\"{text(request, 'icd10')}\" isn't an ICD-10 code.", "It looks like M54.50.")
+    if not text(request, "code"):
+        need("request.code", "The code for the service or drug is missing.", "Add the CPT, HCPCS or NDC code.")
     elif request.get("code_system") == "unknown":
-        wrn("request.code", f"Service code '{request.get('code')}' is not a recognized CPT/HCPCS/NDC format.",
-            "Verify the code; payer edits reject unrecognized code formats.")
+        need("request.code", f"\"{text(request, 'code')}\" isn't a CPT, HCPCS or NDC code.", "Check it for a typo.")
 
-    # --- Clinical narrative / medical necessity ---
-    rationale = (narrative.get("clinical_rationale") or "").strip()
-    if not rationale or rationale.startswith("("):
-        blk("narrative.clinical_rationale", "Clinical rationale / medical necessity is missing.",
-            "Generate or write the medical-necessity rationale; payers auto-deny without it.")
-    elif len(rationale) < 200:
-        wrn("narrative.clinical_rationale", "Clinical rationale is very short.",
-            "Expand the rationale; thin documentation triggers requests for information.")
+    # Why. Thin reasons get sent back with questions.
+    why = text(narrative, "clinical_rationale")
+    if not why:
+        need("narrative.clinical_rationale", "There's no medical reason yet.", "Say why the patient needs this.")
+    elif len(why) < 200:
+        helps("narrative.clinical_rationale", "The medical reason is short.", "Add symptoms, exam findings and how long it has gone on.")
+    if not (packet.get("prior_treatments") or text(narrative, "conservative_care") or text(narrative, "alternatives_tried")):
+        helps("prior_treatments", "Nothing is listed as already tried.", "Many plans want cheaper treatments tried first.")
+    if not narrative.get("guidelines_cited") and not _NAMES_A_GUIDELINE.search(why):
+        helps("narrative.guidelines_cited", "No guideline is named.", "Naming one in your reason helps, such as ACR for imaging.")
 
-    conservative = (narrative.get("conservative_care") or "").strip()
-    alternatives = (narrative.get("alternatives_tried") or "").strip()
-    if not conservative and not alternatives and not prior:
-        wrn("narrative.conservative_care", "No conservative-care or prior-treatment documentation.",
-            "Document step-therapy / conservative measures tried; step-therapy denials are common.")
+    return {"ready_to_submit": not blockers, "blockers": blockers, "warnings": warnings, "checked_at": _now_iso()}
 
-    if not narrative.get("guidelines_cited"):
-        wrn("narrative.guidelines_cited", "No clinical guidelines cited.",
-            "Cite an applicable guideline (e.g. ACR, NCCN) to support medical necessity.")
 
-    if not narrative.get("supporting_evidence_quotes"):
-        wrn("narrative.supporting_evidence_quotes", "No verbatim evidence quotes from the note.",
-            "Include short note excerpts; payers value traceable documentation.")
+_NAMES_A_GUIDELINE = re.compile(r"guideline|appropriateness criteria|\b(?:ACR|NCCN|AHA|ACC|ADA|USPSTF|GINA|GOLD|ACEP|AAN|AAOS)\b")
 
-    # --- Letter of Medical Necessity ---
-    lmn_body = (lmn.get("letter_body") or "").strip()
-    if lmn and (not lmn_body or lmn_body.startswith("(")):
-        wrn("letter_of_medical_necessity", "Letter of Medical Necessity is missing or failed.",
-            "Regenerate the LMN; many payers require a signed LMN attachment.")
 
-    score = max(0, 100 - 25 * len(blockers) - 6 * len(warnings))
-    return {
-        "ready_to_submit": not blockers,
-        "blockers": blockers,
-        "warnings": warnings,
-        "score": score,
-        "checked_at": _now_iso(),
-    }
+def _valid_npi(npi: str) -> bool:
+    """Ten digits whose last one checks out (the Luhn check CMS uses, with its 80840 prefix)."""
+    if not re.fullmatch(r"\d{10}", npi):
+        return False
+    total = 0
+    for i, d in enumerate(reversed("80840" + npi)):
+        n = int(d) * (2 if i % 2 else 1)
+        total += n - 9 if n > 9 else n
+    return total % 10 == 0
 
 
 def _looks_like_icd10(code: str | None) -> bool:
@@ -414,16 +387,6 @@ def _looks_like_icd10(code: str | None) -> bool:
 # --------------------------------------------------------------------------------
 # FHIR — Da Vinci PAS
 # --------------------------------------------------------------------------------
-
-def to_da_vinci_claim(packet: dict[str, Any]) -> dict[str, Any]:
-    """Build the FHIR R4 Claim resource for Da Vinci PAS submission.
-
-    Signature unchanged. When called standalone the Claim uses display-only
-    references; when called via to_da_vinci_bundle() it is given resolvable
-    references through the optional internal kwargs below.
-    """
-    return _build_claim(packet)
-
 
 def _build_claim(
     packet: dict[str, Any],
@@ -614,7 +577,7 @@ def to_da_vinci_bundle(packet: dict[str, Any]) -> dict[str, Any]:
     }
     if payer.get("payer_id") or payer.get("id"):
         payer_org_res["identifier"] = [{
-            "system": "http://hl7.org/fhir/sid/us-npi" if False else "urn:oid:payer-id",
+            "system": "urn:oid:payer-id",
             "value": str(payer.get("payer_id") or payer.get("id")),
         }]
 
@@ -698,144 +661,78 @@ def _split_name(name: str | None) -> list[str]:
 # Human / PDF-ready packet
 # --------------------------------------------------------------------------------
 
+def _signed(provider: dict[str, Any]) -> str:
+    name = ", ".join(str(x) for x in (provider.get("name"), provider.get("credentials")) if x)
+    return "\n".join(["Sincerely,", "", name, *([f"NPI {provider['npi']}"] if provider.get("npi") else [])])
+
+
+def _lines(*pairs: tuple[str, Any]) -> str:
+    """"Name: value" lines. Blank ones are left out, so nothing empty reaches an insurer."""
+    return "\n".join(f"{name}: {value}" for name, value in pairs if value)
+
+
 def to_human_packet(packet: dict[str, Any]) -> dict[str, Any]:
-    """Render the packet as an ordered set of sections ready for PDF layout.
+    """The request as pages to read, print or fax: {"title", "sections": [{"heading", "body"}]}.
 
-    Returns:
-      {
-        "title": str,
-        "generated_at": iso,
-        "sections": [ {"heading": str, "body": str} ... ],   # in print order
-        "signature_block": {...},
-        "completeness": {...},   # copied so the PDF can show a readiness banner
-      }
+    A part with nothing in it is left out.
     """
-    patient = packet.get("patient") or {}
-    payer = packet.get("payer") or {}
-    provider = packet.get("provider") or {}
-    request = packet.get("request") or {}
+    patient, payer = packet.get("patient") or {}, packet.get("payer") or {}
+    provider, request = packet.get("provider") or {}, packet.get("request") or {}
     narrative = packet.get("narrative") or {}
-    lmn = packet.get("letter_of_medical_necessity") or {}
-    prior = packet.get("prior_treatments") or []
-    submitted = packet.get("submitted_at") or _now_iso()
-    today = submitted[:10]
+    today = str(packet.get("submitted_at") or _now_iso())[:10]
+    coded = lambda text, code: f"{text} ({code})" if text and code else text or code  # noqa: E731
 
-    sections: list[dict[str, str]] = []
-
-    # 1. Cover / request summary
-    sections.append({
-        "heading": "Prior Authorization Request",
-        "body": (
-            f"Date: {today}\n"
-            f"Patient: {patient.get('name', '')}    DOB: {patient.get('dob', '')}\n"
-            f"Member ID: {patient.get('member_id', '')}\n"
-            f"Payer: {payer.get('name', '')}\n"
-            f"Ordering Provider: {provider.get('name', '')}"
-            f"{', NPI ' + str(provider.get('npi')) if provider.get('npi') else ''}\n\n"
-            f"Diagnosis ({request.get('icd10', '')}): {request.get('diagnosis', '')}\n"
-            f"Requested Service ({request.get('code_system', '')} "
-            f"{request.get('code', '')}): {request.get('service', '')}\n"
-            f"Urgency: {narrative.get('urgency', 'routine')}"
-        ),
-    })
-
-    # 2. Clinical summary
-    sections.append({
-        "heading": "Clinical Summary",
-        "body": "\n\n".join(filter(None, [
-            narrative.get("diagnosis_summary"),
-            narrative.get("service_summary"),
-            ("Expected clinical outcome: " + narrative["expected_outcome"])
-            if narrative.get("expected_outcome") else None,
-        ])) or "(no clinical summary)",
-    })
-
-    # 3. Medical necessity rationale
-    sections.append({
-        "heading": "Medical Necessity Rationale",
-        "body": narrative.get("clinical_rationale") or "(no rationale)",
-    })
-
-    # 4. Prior treatments / conservative care
-    prior_lines: list[str] = []
-    for t in prior:
-        if isinstance(t, dict):
-            line = "- " + " | ".join(
-                str(v) for v in [t.get("name"), t.get("dates"), t.get("outcome")] if v
-            )
-        else:
-            line = f"- {t}"
-        prior_lines.append(line)
-    conservative_body = "\n\n".join(filter(None, [
-        narrative.get("conservative_care"),
-        narrative.get("alternatives_tried"),
-        ("\n".join(prior_lines)) if prior_lines else None,
-    ])) or "(no prior-treatment or conservative-care documentation)"
-    sections.append({
-        "heading": "Prior Treatment & Conservative Care",
-        "body": conservative_body,
-    })
-
-    # 5. Supporting guidelines
-    guideline_lines = []
-    for g in narrative.get("guidelines_cited") or []:
-        if isinstance(g, dict):
-            yr = f" ({g['year']})" if g.get("year") else ""
-            applies = f" - applicability: {g['applies']}" if g.get("applies") else ""
-            guideline_lines.append(f"- {g.get('name', '')}{yr}{applies}")
-        else:
-            guideline_lines.append(f"- {g}")
-    sections.append({
-        "heading": "Supporting Clinical Guidelines",
-        "body": "\n".join(guideline_lines) or "(no guidelines cited)",
-    })
-
-    # 6. Supporting evidence quotes
-    quotes = narrative.get("supporting_evidence_quotes") or []
-    sections.append({
-        "heading": "Supporting Documentation Excerpts",
-        "body": "\n".join(f'"{q}"' for q in quotes) or "(no excerpts)",
-    })
-
-    # 7. Letter of Medical Necessity
-    lmn_body = (lmn.get("letter_body") or "").strip()
-    if lmn_body and not lmn_body.startswith("("):
-        full_letter = (
-            f"{today}\n\n"
-            f"To the Medical Director, {payer.get('name', '')}:\n\n"
-            f"RE: {patient.get('name', '')}, Member ID {patient.get('member_id', '')}\n"
-            f"Prior Authorization for {request.get('service', '')} "
-            f"({request.get('code', '')})\n\n"
-            f"{lmn_body}\n\n"
-            f"Sincerely,\n\n"
-            f"{provider.get('name', '')}"
-            f"{', ' + str(provider.get('credentials')) if provider.get('credentials') else ''}\n"
-            f"{'NPI: ' + str(provider.get('npi')) if provider.get('npi') else ''}"
-        )
-    else:
-        full_letter = lmn_body or "(Letter of Medical Necessity not generated)"
-    sections.append({
-        "heading": "Letter of Medical Necessity",
-        "body": full_letter,
-    })
-
+    tried = [
+        "- " + ", ".join(str(t[k]) for k in ("name", "dates", "outcome") if t.get(k)) for t in packet.get("prior_treatments") or []
+    ]
+    guidelines = [
+        "- " + str(g.get("name", "")) + (f" ({g['year']})" if g.get("year") else "") if isinstance(g, dict) else f"- {g}"
+        for g in narrative.get("guidelines_cited") or []
+    ]
+    letter = str((packet.get("letter_of_medical_necessity") or {}).get("letter_body") or "").strip()
+    parts = [
+        ("Prior authorization request", _lines(
+            ("Date", today), ("Patient", patient.get("name")), ("Date of birth", patient.get("dob")), ("Insurer", payer.get("name")),
+            ("Plan", payer.get("plan")), ("Member ID", patient.get("member_id")), ("Ordering clinician", provider.get("name")),
+            ("NPI", provider.get("npi")), ("Diagnosis", coded(request.get("diagnosis"), request.get("icd10"))),
+            ("Request", coded(request.get("service"), request.get("code"))), ("Urgency", str(narrative.get("urgency") or "routine")),
+        )),
+        ("Medical reason", str(narrative.get("clinical_rationale") or "")),
+        # The typed list wins over a model's retelling of it.
+        ("Already tried", "\n".join(tried) or "\n\n".join(
+            str(narrative[k]) for k in ("conservative_care", "alternatives_tried") if narrative.get(k))),
+        ("Guidelines", "\n".join(guidelines)),
+        ("Letter of medical necessity", "\n\n".join([
+            today, f"To the medical director, {payer.get('name') or 'insurer'}:",
+            _lines(("About", patient.get("name")), ("Member ID", patient.get("member_id"))), letter, _signed(provider),
+        ]) if letter else ""),
+    ]
     return {
-        "title": f"Prior Authorization Packet - {patient.get('name', '')}",
-        "generated_at": _now_iso(),
-        "sections": sections,
-        "signature_block": {
-            "provider_name": provider.get("name"),
-            "credentials": provider.get("credentials"),
-            "npi": provider.get("npi"),
-            "date": today,
-        },
-        "completeness": packet.get("completeness") or check_completeness(packet),
+        "title": f"Prior authorization for {patient.get('name') or 'patient'}",
+        "sections": [{"heading": h, "body": b.strip()} for h, b in parts if b.strip()],
     }
 
 
 # --------------------------------------------------------------------------------
 # Denial appeal
 # --------------------------------------------------------------------------------
+
+def _starter_appeal(packet: dict[str, Any], denial_reason: str, extra: str = "") -> str:
+    """An appeal to edit when no AI is connected, built only from what the packet says."""
+    request, narrative = packet.get("request") or {}, packet.get("narrative") or {}
+    parts = [
+        f"I am writing to appeal the denial of {request.get('service') or 'the requested service'}"
+        + (f" for {request['diagnosis']}" if request.get("diagnosis") else "")
+        + f". The stated reason was: \"{denial_reason.strip().rstrip('.')}.\"",
+        str(narrative.get("clinical_rationale") or "").strip(),
+        str(narrative.get("conservative_care") or "").strip(),
+        f"Already tried: {tried}." if (tried := str(narrative.get("alternatives_tried") or "").strip().rstrip(".")) else "",
+        extra.strip(),
+        "I ask that you review this decision and approve the request. I am available to speak with your "
+        "medical reviewer.",
+    ]
+    return "\n\n".join(p for p in parts if p)
+
 
 def generate_appeal(
     packet: dict[str, Any],
@@ -881,8 +778,7 @@ def generate_appeal(
     ai: dict[str, Any] = {}
     if not claude.available():
         ai = {
-            "appeal_body": "(AI appeal unavailable; please draft the appeal manually based on "
-                           "the documented clinical findings and the payer's stated denial reason.)",
+            "appeal_body": _starter_appeal(packet, denial_reason, additional_context),
             "rebuttal_points": [],
             "denial_category": denial_category or "other",
             "additional_evidence_requested": [],
@@ -910,36 +806,24 @@ def generate_appeal(
         except Exception as e:  # noqa: BLE001
             log.warning("pa appeal generation failed: %s", e)
             ai = {
-                "appeal_body": "(Appeal generation failed; please draft manually.)",
+                "appeal_body": _starter_appeal(packet, denial_reason, additional_context),
                 "rebuttal_points": [],
                 "denial_category": denial_category or "other",
                 "additional_evidence_requested": [],
             }
 
-    level_label = {
-        "first": "First-Level Appeal",
-        "second": "Second-Level Appeal",
-        "external": "External / Independent Review Appeal",
-    }.get(appeal_level, "Appeal")
-
-    header = (
-        f"{today}\n\n"
-        f"{payer.get('name', '')} - Appeals & Grievances Department\n\n"
-        f"RE: {level_label} of Prior Authorization Denial\n"
-        f"Patient: {patient.get('name', '')}    DOB: {patient.get('dob', '')}\n"
-        f"Member ID: {patient.get('member_id', '')}\n"
-        f"Requested Service: {request.get('service', '')} ({request.get('code', '')})\n"
-        f"Diagnosis: {request.get('diagnosis', '')} ({request.get('icd10', '')})\n"
-        + (f"Denial Notice Date: {denial_date}\n" if denial_date else "")
-        + f"Stated Denial Reason: {denial_reason}"
-    )
-    signature = (
-        f"Sincerely,\n\n"
-        f"{provider.get('name', '')}"
-        f"{', ' + str(provider.get('credentials')) if provider.get('credentials') else ''}\n"
-        f"{'NPI: ' + str(provider.get('npi')) if provider.get('npi') else ''}"
-    )
-    body = ai.get("appeal_body") or "(no appeal body)"
+    level_label = {"first": "First appeal", "second": "Second appeal", "external": "Outside review"}.get(appeal_level, "Appeal")
+    header = "\n\n".join([
+        today, f"To the appeals department, {payer.get('name') or 'insurer'}:",
+        _lines(
+            ("About", f"{level_label} of a denied prior authorization"), ("Patient", patient.get("name")),
+            ("Date of birth", patient.get("dob")), ("Member ID", patient.get("member_id")), ("Request", request.get("service")),
+            ("Code", request.get("code")), ("Diagnosis", request.get("diagnosis")), ("ICD-10", request.get("icd10")),
+            ("Date of the denial", denial_date),
+        ),
+    ])
+    signature = _signed(provider)
+    body = ai.get("appeal_body") or _starter_appeal(packet, denial_reason, additional_context)
     full_text = f"{header}\n\n{body}\n\n{signature}"
 
     return {

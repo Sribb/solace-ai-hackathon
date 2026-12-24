@@ -10,6 +10,7 @@
     "lint": "eslint ."
   },
   "dependencies": {
+    "@fontsource-variable/instrument-sans": "^5.3.1",
     "axios": "^1.7.7",
     "framer-motion": "^11.11.7",
     "lucide-react": "^0.453.0",

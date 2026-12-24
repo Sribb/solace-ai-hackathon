@@ -15,13 +15,14 @@ Capabilities (one service, four entry points):
 HIPAA: every chart access goes through the BAA-covered read path and is
 recorded in the returned ``sources`` trace (the router writes the audit row).
 On real PHI the model MUST run on Bedrock (BAA); the demo/synthetic sandbox is
-safe on any provider. Tool results are truncated before they reach the model so
-we send the minimum PHI necessary to answer.
+safe on any provider. The model gets the patient's age and sex but never their
+name or birth date, and tool results are truncated, so it sees only what it needs.
 """
 from __future__ import annotations
 
 import json
 import logging
+from datetime import date
 from typing import Any
 
 from db import storage
@@ -29,7 +30,8 @@ from lib import claude
 from lib.acuity import current_esi
 from lib.claude import ToolUseBlock
 from lib.config import settings
-from services import drug_interactions, fhir_patient_search, hedis
+from lib.content_guard import without_names
+from services import chart_brief, drug_interactions, ehr_live, fhir_patient_search, hedis
 
 log = logging.getLogger(__name__)
 
@@ -52,16 +54,7 @@ def _parse_medical_info(raw: Any) -> dict[str, Any]:
     return {}
 
 
-def _as_list(value: Any) -> list[str]:
-    if isinstance(value, list):
-        return [str(x).strip() for x in value if str(x).strip()]
-    if isinstance(value, str) and value.strip():
-        # tolerate comma / newline separated free text
-        return [p.strip() for p in value.replace("\n", ",").split(",") if p.strip()]
-    return []
-
-
-def build_context(hospital_id: str, patient_id: str) -> dict[str, Any]:
+def build_context(hospital_id: str, patient_id: str, conn=None) -> dict[str, Any]:
     """Load the Solace patient + parse the intake chart into a working context.
 
     The linked FHIR record is fetched lazily by the ``crawl_full_record`` tool
@@ -73,14 +66,15 @@ def build_context(hospital_id: str, patient_id: str) -> dict[str, Any]:
         "age": info.get("age") or patient.get("patient_age"),
         "sex": info.get("sex") or info.get("gender") or "",
         "chief_complaint": patient.get("chief_complaint") or patient.get("complaint") or "",
-        "conditions": _as_list(info.get("conditions") or info.get("medical_conditions") or info.get("history")),
-        "medications": _as_list(info.get("medications") or info.get("meds")),
-        "allergies": _as_list(info.get("allergies")),
+        "conditions": chart_brief.names(info.get("conditions") or info.get("medical_conditions") or info.get("history")),
+        "medications": chart_brief.names(info.get("medications") or info.get("meds")),
+        "allergies": chart_brief.names(info.get("allergies")),
         "transcript": patient.get("transcript") or "",
         "vitals": _parse_medical_info(patient.get("measured_vitals")) or patient.get("vitals") or info.get("vitals") or {},
         "esi_level": current_esi(patient) if patient else None,
     }
     return {
+        "ehr": conn,  # the clinician's own sign-in to the hospital's records, if they have one
         "hospital_id": hospital_id,
         "patient_id": patient_id,
         "patient": patient,
@@ -117,7 +111,7 @@ _TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "find_care_gaps",
-        "description": "Evaluate open preventive/quality care gaps (HEDIS) for this patient — overdue screenings, vaccinations, chronic-care follow-up.",
+        "description": "Evaluate open preventive/quality care gaps (HEDIS) for this patient: overdue screenings, vaccinations, chronic-care follow-up.",
         "input_schema": {"type": "object", "properties": {}},
     },
 ]
@@ -130,7 +124,7 @@ def _dispatch(name: str, inp: dict[str, Any], ctx: dict[str, Any]) -> dict[str, 
         if name == "get_chart_overview":
             ctx["sources"].append({"tool": name, "resource": "intake_chart"})
             return {
-                "name": chart["name"], "age": chart["age"], "sex": chart["sex"],
+                "age": chart["age"], "sex": chart["sex"],
                 "chief_complaint": chart["chief_complaint"],
                 "conditions": chart["conditions"], "medications": chart["medications"],
                 "allergies": chart["allergies"], "vitals": chart["vitals"],
@@ -146,11 +140,13 @@ def _dispatch(name: str, inp: dict[str, Any], ctx: dict[str, Any]) -> dict[str, 
             ctx["sources"].append({"tool": name, "resource": "ehr_fhir", "linked": True})
             return {
                 "linked": True,
-                "demographics": {k: rec.get(k) for k in ("name", "dob", "sex", "primary_care_provider")},
+                "demographics": {k: rec.get(k) for k in ("age", "sex")},
                 "conditions": rec.get("conditions", []),
                 "medications": rec.get("medications", []),
                 "allergies": rec.get("allergies", []),
-                "prior_visits": rec.get("prior_visits", []),
+                # How long ago, not the date: exact dates are taken out on the way to the model.
+                "prior_visits": [{**{k: v for k, v in visit.items() if k != "date"}, "when": _ago(str(visit.get("date") or ""))}
+                                 for visit in rec.get("prior_visits") or []],
                 "source": rec.get("source"),
             }
 
@@ -172,24 +168,36 @@ def _dispatch(name: str, inp: dict[str, Any], ctx: dict[str, Any]) -> dict[str, 
         return {"error": f"{name} failed: {str(e)[:160]}"}
 
 
+def _ago(day: str) -> str:
+    try:
+        days = (date.today() - date.fromisoformat(day[:10])).days
+    except ValueError:
+        return "date not recorded"
+    if days < 2:
+        return "today" if days < 1 else "yesterday"
+    for size, word in ((365, "years"), (30, "months"), (7, "weeks"), (1, "days")):
+        if days >= 2 * size:
+            return f"{days // size} {word} ago"
+    return ""
+
+
 def _crawl_ehr(ctx: dict[str, Any]) -> dict[str, Any] | None:
     """Fetch the linked FHIR record. Prefers a stored FHIR id, else demographics."""
-    patient = ctx["patient"]
-    fhir_id = patient.get("ehr_fhir_id")
+    patient, conn = ctx["patient"], ctx.get("ehr")
+    fhir_id = fhir_patient_search.linked_id(patient, conn)
     try:
+        if fhir_id and conn:
+            return fhir_patient_search.enrich(ehr_live.read(conn, "Patient", fhir_id), conn)
         if fhir_id:
-            bundle = fhir_patient_search._search("Patient", {"_id": fhir_id})
+            bundle = fhir_patient_search._search("Patient", {"_id": fhir_id}) or {}
             entries = bundle.get("entry") or []
             if entries:
                 return fhir_patient_search._enrich_patient(entries[0].get("resource") or {})
         chart = ctx["chart"]
         name = (chart.get("name") or "").split()
         if len(name) >= 2:
-            rec = fhir_patient_search.match_by_demographics(
-                {"first_name": name[0], "last_name": name[-1], "dob": (ctx["patient"].get("dob") or "")}
-            )
-            if rec and rec.get("record"):
-                return rec["record"]
+            return fhir_patient_search.match_by_demographics(
+                given=name[0], family=name[-1], birth_date=str(ctx["patient"].get("dob") or ""), conn=conn)
     except Exception as e:  # noqa: BLE001
         log.info("copilot EHR crawl failed: %s", e)
     return None
@@ -224,11 +232,17 @@ def _content_to_dicts(content: list) -> list[dict[str, Any]]:
     return out
 
 
+def _unnamed(text: str, ctx: dict[str, Any]) -> str:
+    """The same text without the patient's name, which the model never needs.
+
+    The tools already leave it out, along with the birth date. This catches it in what the
+    patient said and in what the clinician typed."""
+    return without_names(text, ctx["chart"]["name"], (ctx["ehr_record"] or {}).get("name"))
+
+
 def _run_agent(system: str, user: str, ctx: dict[str, Any], *, max_tokens: int = 1200) -> dict[str, Any]:
     """Drive the tool-use conversation until the model answers (or hits the cap)."""
-    if not claude.available():
-        return {"answer": "", "sources": [], "error": "AI backend unavailable"}
-    messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
+    messages: list[dict[str, Any]] = [{"role": "user", "content": _unnamed(user, ctx)}]
     final_text = ""
     for _ in range(_MAX_ITERS):
         resp = claude.messages_create(
@@ -245,7 +259,7 @@ def _run_agent(system: str, user: str, ctx: dict[str, Any], *, max_tokens: int =
             out = _dispatch(tu.name, tu.input or {}, ctx)
             results.append({
                 "type": "tool_result", "tool_use_id": tu.id,
-                "content": json.dumps(out)[:_TOOL_RESULT_CHARS],
+                "content": _unnamed(json.dumps(out, ensure_ascii=False), ctx)[:_TOOL_RESULT_CHARS],
             })
         messages.append({"role": "user", "content": results})
     return {"answer": final_text, "sources": ctx["sources"]}
@@ -260,16 +274,21 @@ _ASK_SYSTEM = """You are an EHR Copilot for an emergency clinician. Answer the q
 _SUMMARY_SYSTEM = """You are an EHR Copilot. Produce a tight "catch me up" summary for a clinician picking up this patient. Use the tools to crawl the chart and the longitudinal record. Structure: (1) one-line snapshot, (2) active problems + meds + allergies, (3) relevant history/prior encounters, (4) what to watch. Only state what the tools return; do not fabricate."""
 
 
-def ask(hospital_id: str, patient_id: str, question: str) -> dict[str, Any]:
-    ctx = build_context(hospital_id, patient_id)
+def ask(hospital_id: str, patient_id: str, question: str, conn=None) -> dict[str, Any]:
+    ctx = build_context(hospital_id, patient_id, conn)
+    if not claude.available():
+        return {**chart_brief.answer(ctx["patient"], question), "ai_generated": False}
     user = f"Clinician question about this patient: {question.strip()}"
-    return _run_agent(_ASK_SYSTEM, user, ctx, max_tokens=1200)
+    return {**_run_agent(_ASK_SYSTEM, user, ctx, max_tokens=1200), "ai_generated": True}
 
 
-def summary(hospital_id: str, patient_id: str) -> dict[str, Any]:
-    ctx = build_context(hospital_id, patient_id)
+def summary(hospital_id: str, patient_id: str, conn=None) -> dict[str, Any]:
+    ctx = build_context(hospital_id, patient_id, conn)
+    if not claude.available():
+        return {"answer": chart_brief.summary(ctx["patient"]), "ai_generated": False,
+                "sources": [{"tool": "chart", "resource": "chart"}]}
     user = "Give me the catch-me-up summary for this patient."
-    return _run_agent(_SUMMARY_SYSTEM, user, ctx, max_tokens=1500)
+    return {**_run_agent(_SUMMARY_SYSTEM, user, ctx, max_tokens=1500), "ai_generated": True}
 
 
 def scan(hospital_id: str, patient_id: str) -> dict[str, Any]:
@@ -288,13 +307,13 @@ def scan(hospital_id: str, patient_id: str) -> dict[str, Any]:
             for issue in (di.get("drug_drug") or [])[:10]:
                 items.append({
                     "type": "drug_interaction", "severity": issue.get("severity", "moderate"),
-                    "title": f"{issue.get('a', '?')} + {issue.get('b', '?')}",
+                    "title": f"{str(issue.get('a', '')).capitalize()} with {issue.get('b', '')}",
                     "detail": issue.get("reason") or "", "action": "Review medications",
                 })
             for issue in (di.get("drug_allergy") or [])[:10]:
                 items.append({
                     "type": "allergy_contraindication", "severity": issue.get("severity", "high"),
-                    "title": f"{issue.get('drug') or issue.get('a', '?')} vs allergy",
+                    "title": f"{str(issue.get('med', 'A medication')).capitalize()} and an allergy on file",
                     "detail": issue.get("reason") or "", "action": "Verify allergy before ordering",
                 })
             ctx["sources"].append({"tool": "scan.drug_interactions", "resource": "drug_interactions"})
@@ -319,10 +338,10 @@ def scan(hospital_id: str, patient_id: str) -> dict[str, Any]:
     return {"count": len(items), "items": items, "sources": ctx["sources"]}
 
 
-def autopopulate(hospital_id: str, patient_id: str) -> dict[str, Any]:
+def autopopulate(hospital_id: str, patient_id: str, conn=None) -> dict[str, Any]:
     """Crawl the linked EHR and produce a per-field diff (EHR value vs current
     chart value) for a review/accept UI. Read-only — proposes, never writes."""
-    ctx = build_context(hospital_id, patient_id)
+    ctx = build_context(hospital_id, patient_id, conn)
     rec = _crawl_ehr(ctx)
     if not rec:
         return {"linked": False, "fields": [], "note": "No linked EHR record to populate from."}

@@ -172,6 +172,13 @@ def main() -> None:
         [{"AttributeName": "token_hash", "KeyType": "HASH"}],
         [{"AttributeName": "token_hash", "AttributeType": "S"}],
     )
+    # Sign-ins through a hospital record system: the short-lived steps, the live tokens and
+    # which record account belongs to which clinician. `ttl` is a DDB TTL.
+    ensure_table(
+        "solace-oauth-states",
+        [{"AttributeName": "state", "KeyType": "HASH"}],
+        [{"AttributeName": "state", "AttributeType": "S"}],
+    )
     # Request-to-join records, queried per workspace via hospital-index.
     ensure_table(
         "solace-access-requests",
@@ -207,10 +214,11 @@ def main() -> None:
         }],
     )
     waiter = ddb.get_waiter("table_exists")
-    for t in ["solace-clinicians", "solace-audit-log", "solace-magic-tokens", "solace-access-requests"]:
+    for t in ["solace-clinicians", "solace-audit-log", "solace-magic-tokens", "solace-access-requests", "solace-oauth-states"]:
         waiter.wait(TableName=t)
     enable_ttl("solace-audit-log", "ttl")
     enable_ttl("solace-magic-tokens", "expires_at")
+    enable_ttl("solace-oauth-states", "ttl")
     print()
 
     print("JWT signing key in Secrets Manager:")

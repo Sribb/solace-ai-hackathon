@@ -33,7 +33,7 @@ _PROVENANCE = {
     "data_source": "synthetic",
     "logic": "deterministic SSC-2021 1-hour bundle timestamp checks",
     "validated_on_real_cohort": False,
-    "intended_use": "quality-improvement decision support — not a billing or "
+    "intended_use": "quality-improvement decision support, not a billing or "
                     "regulatory attestation of compliance",
     "note": "Re-run the cohort audit on real, labeled encounter data before "
             "drawing conclusions about subgroup compliance disparities.",
@@ -60,6 +60,7 @@ def evaluate_encounter(
     fluids_dose_ml_per_kg: float | None = None,
     vasopressors_started_iso: str | None = None,
     persistent_hypotension_after_fluids: bool = False,
+    hypotension: bool = False,
     bundle_window_minutes: int = 60,
 ) -> dict[str, Any]:
     t0 = _parse(sepsis_recognition_iso)
@@ -70,28 +71,36 @@ def evaluate_encounter(
     def within(dt: datetime | None) -> bool:
         return dt is not None and t0 <= dt <= deadline
 
+    def late(dt: datetime | None) -> str:
+        """Why a step with a time does not count. Empty when it does."""
+        if dt is None or within(dt):
+            return ""
+        return "before sepsis was suspected" if dt < t0 else "after the hour ended"
+
     elements: list[dict[str, Any]] = []
 
     # 1. Lactate
     lact_dt = _parse(lactate_drawn_iso)
     elements.append({
         "id": "lactate",
-        "name": "Lactate measurement",
+        "name": "Lactate drawn",
         "completed": within(lact_dt),
         "minutes": round(((lact_dt - t0).total_seconds() / 60), 1) if lact_dt else None,
+        "why_not": late(lact_dt),
         "value": initial_lactate_value,
-        "notes": "Re-measure if >2 mmol/L (not enforced here)",
     })
 
     # 2. Blood cultures (before abx)
     bc_dt = _parse(blood_cultures_drawn_iso)
     abx_dt = _parse(antibiotics_given_iso)
-    bc_before_abx = bc_dt is not None and abx_dt is not None and bc_dt <= abx_dt
+    # Cultures drawn while the antibiotic is still to come are done, not missing.
+    bc_before_abx = bc_dt is not None and (abx_dt is None or bc_dt <= abx_dt)
     elements.append({
         "id": "blood_cultures",
         "name": "Blood cultures before antibiotics",
         "completed": within(bc_dt) and bc_before_abx,
         "minutes": round(((bc_dt - t0).total_seconds() / 60), 1) if bc_dt else None,
+        "why_not": late(bc_dt) or ("" if bc_dt is None or bc_before_abx else "drawn after the antibiotics"),
     })
 
     # 3. Antibiotics
@@ -100,17 +109,20 @@ def evaluate_encounter(
         "name": "Broad-spectrum antibiotics",
         "completed": within(abx_dt),
         "minutes": round(((abx_dt - t0).total_seconds() / 60), 1) if abx_dt else None,
+        "why_not": late(abx_dt),
     })
 
     # 4. Fluids — required for hypotension or lactate >=4
-    fluids_required = (persistent_hypotension_after_fluids or (initial_lactate_value is not None and initial_lactate_value >= 4))
+    fluids_required = (hypotension or persistent_hypotension_after_fluids or (initial_lactate_value is not None and initial_lactate_value >= 4))
     fluids_dt = _parse(fluids_started_iso)
     elements.append({
         "id": "fluids",
-        "name": "30 mL/kg crystalloid (if hypotension or lactate >=4)",
+        "name": "30 mL per kg of fluid",
         "required": fluids_required,
         "completed": (not fluids_required) or (within(fluids_dt) and (fluids_dose_ml_per_kg or 0) >= 30),
         "minutes": round(((fluids_dt - t0).total_seconds() / 60), 1) if fluids_dt else None,
+        "why_not": late(fluids_dt) or (
+            "less than 30 mL per kg recorded" if fluids_dt and (fluids_dose_ml_per_kg or 0) < 30 else ""),
         "dose": fluids_dose_ml_per_kg,
     })
 
@@ -118,7 +130,7 @@ def evaluate_encounter(
     vp_dt = _parse(vasopressors_started_iso)
     elements.append({
         "id": "vasopressors",
-        "name": "Vasopressors if MAP <65 after fluids",
+        "name": "Vasopressors, because pressure stayed low",
         "required": persistent_hypotension_after_fluids,
         "completed": (not persistent_hypotension_after_fluids) or vp_dt is not None,
         "minutes": round(((vp_dt - t0).total_seconds() / 60), 1) if vp_dt else None,
@@ -293,7 +305,7 @@ def bias_audit(
         "interpretation": (
             "No subgroup exceeds the bundle-compliance disparity threshold."
             if not flags else
-            f"{len(flags)} subgroup(s) flagged — investigate triage, staffing, "
+            f"{len(flags)} subgroup(s) flagged: investigate triage, staffing, "
             "and access pathways for these populations."
         ),
         "provenance": _PROVENANCE,

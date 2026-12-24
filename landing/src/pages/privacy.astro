@@ -61,7 +61,28 @@ const clauses: Clause[] = [
         items: [
           'We do not sell patient PHI.',
           'We never use patient PHI to train or fine-tune AI models.',
-          'Our AI plans and narrates over coded, de-identified metadata and slot tokens; raw identifiers are stripped before any model prompt, enforced by an automated leak-gate test in the build.',
+          'Before text goes to an AI model, we take out Social Security, card and phone numbers, email and street addresses, and exact dates. Some tools work on words that can include a patient’s name, such as a recorded visit, and those requests can carry the name. Pictures, such as a photo of an insurance card or a faxed page, are sent whole.',
+        ],
+      },
+    ],
+  },
+  {
+    id: 'hospital-records',
+    title: 'Hospital record systems',
+    blocks: [
+      {
+        kind: 'p',
+        html: 'A clinician can sign in to Solace with the login for their own record system, such as Epic or Oracle Health. The record system checks who they are, and Solace never sees that password. This is what happens with the records:',
+      },
+      {
+        kind: 'list',
+        items: [
+          '<strong>What we read.</strong> The patient’s name, date of birth, sex, record number, phone number, emergency contact and primary doctor, their allergies, medicines, conditions and past visits, and the name of the clinician who signed in. Only what that clinician can already see.',
+          '<strong>When.</strong> Only while they are signed in, and only for a patient they look up or open.',
+          '<strong>What we add.</strong> Notes and diagnoses, where the record system allows it, and only when the clinician presses Save.',
+          '<strong>What we keep.</strong> Records are shown on screen and are not copied into our database. We keep the link between the two charts, a log of who opened what, and anything the clinician chooses to bring into the visit. The permission to read ends when the clinician signs out or the session runs out.',
+          '<strong>AI.</strong> If the clinician asks the chart assistant a question, the medical facts needed to answer it go to our AI subprocessor without the patient’s name or date of birth.',
+          '<strong>What we never do.</strong> We do not sell these records, share them for anyone else’s purposes, use them for advertising, or use them to train AI models.',
         ],
       },
     ],
@@ -113,7 +134,7 @@ const clauses: Clause[] = [
         kind: 'list',
         items: [
           '<strong>Amazon Web Services (AWS).</strong> HIPAA-eligible cloud hosting, storage and key management, under AWS’s BAA.',
-          '<strong>Anthropic, via AWS Bedrock.</strong> Model inference runs through Bedrock in covered regions under BAA; prompts contain only coded, de-identified metadata, never raw PHI.',
+          '<strong>Anthropic, via AWS Bedrock.</strong> Model inference runs through Bedrock in covered regions under BAA. Each request is limited to what the task needs, with identifying numbers, contact details and exact dates taken out of the text first.',
         ],
       },
       {
@@ -233,7 +254,7 @@ const num = (i: number) => String(i + 1).padStart(2, '0');
     lede="How Solace collects, uses, shares and protects information, including the protected health information we process on behalf of covered entities."
     compact
   >
-    <p class="tnum legal-stamp">Last updated June 2026</p>
+    <p class="tnum legal-stamp">Last updated December 2026</p>
   </PageHeader>
 
   <section data-background-color="primary-default" aria-label="Privacy policy document">

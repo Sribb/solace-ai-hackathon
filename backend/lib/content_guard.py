@@ -180,6 +180,17 @@ def redact_pii(text: str) -> tuple[str, bool]:
     return cleaned, cleaned != text
 
 
+def without_names(text: str, *names: str | None) -> str:
+    """The same text with these full names, middle name or not, turned into "the patient".
+
+    One word on its own is left alone: "Will" and "Rose" are also ordinary words."""
+    for name in names:
+        words = [re.escape(w) for w in str(name or "").split()]
+        if len(words) > 1:
+            text = re.sub(rf"\b{words[0]}\b(?:\s+[\w.'-]+)?\s+{words[-1]}\b", "the patient", text, flags=re.IGNORECASE)
+    return text
+
+
 def scan(
     text: str,
     *,

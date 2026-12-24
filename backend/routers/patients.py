@@ -13,6 +13,8 @@ from db.constants import STATUS_SEEN, STATUS_WAITING
 from lib import blocklist, quota, tenancy
 from lib.acuity import checkin_esi, current_esi, disposition_after_vitals
 from lib.auth import audit, require_clinician
+from lib.fallbacks import GENERIC_PATIENT_EXPLANATION, comfort_cards
+from services import care_routing, red_flags
 
 router = APIRouter()
 
@@ -79,7 +81,8 @@ def get_patient_detail(
         "patient_explanation": p.get("patient_explanation", ""),
         "audio_url": _audio_url(p),
         "triage_source": p.get("triage_source"),
-        "clinical_flags": _maybe_json(p.get("clinical_flags")) or [],
+        # Rules are stored by id. People read their names.
+        "clinical_flags": [red_flags.rule_name(f) or f for f in _maybe_json(p.get("clinical_flags")) or []],
         "composites": _maybe_json(p.get("composites")) or {},
         "triage_recommendation": p.get("triage_recommendation", ""),
         "probabilities": _maybe_json(p.get("probabilities")) or [],
@@ -87,11 +90,14 @@ def get_patient_detail(
         "followup_qa": _maybe_json(p.get("followup_qa")) or [],
         "insurance_info": _maybe_json(p.get("insurance_info")),
         "prescriptions": storage.list_prescriptions(patient_id),
+        "ehr_fhir_id": p.get("ehr_fhir_id") or None,
+        "ehr_home": p.get("ehr_home") or None,
         "clinical_scribe_note": p.get("clinical_scribe_note", ""),
         "differential": _maybe_json(p.get("differential")) or [],
         "workup_orders": _maybe_json(p.get("workup_orders")) or {
             "labs": [], "imaging": [], "monitoring": [], "consults": [], "rationale": ""
         },
+        "chosen_orders": _maybe_json(p.get("chosen_orders")),
         "disposition": disposition_after_vitals(
             _maybe_json(p.get("disposition")) or {
                 "disposition": "", "level_of_care": "", "expected_los_hours": 0,
@@ -154,18 +160,34 @@ def get_public_patient(
 
     queue = storage.list_patients_for_hospital(hospital_id, status="waiting")
     queue = [q for q in queue if q.get("patient_id") != patient_id]
-    est_minutes = _wt.estimate_minutes(current_esi(p), queue)
+    level = current_esi(p)
+    est_minutes = _wt.estimate_minutes(level, queue)
+    language = p.get("language") or "en"
+    comfort = _maybe_json(p.get("comfort_protocol")) or []
+    care = _maybe_json(p.get("care_recommendation"))
+    explanation = p.get("patient_explanation", "")
+    if level != p.get("esi_level"):
+        # Vitals moved them. What the page tells them to do has to match the new level.
+        care = care_routing.serialize(care_routing.recommend(
+            level, p.get("transcript") or "", (_maybe_json(p.get("medical_info")) or {}).get("age"),
+        ))
+        explanation = GENERIC_PATIENT_EXPLANATION.get(level, explanation)
+        if level < (p.get("esi_level") or 5):
+            comfort = comfort_cards(level, language)
     return {
         "patient_id": p["patient_id"],
-        "patient_explanation": p.get("patient_explanation", ""),
-        "comfort_protocol": _maybe_json(p.get("comfort_protocol")) or [],
+        "language": language,
+        # The page can be reopened on another phone, so it needs everything it shows.
+        "esi_level": level,
+        "patient_explanation": explanation,
+        "comfort_protocol": comfort,
         "audio_url": _audio_url(p),
         "patient_education": _maybe_json(p.get("patient_education")),
         "patient_education_published_at": p.get("patient_education_published_at"),
         "status": p.get("status"),
         "wait_estimate_minutes": est_minutes,
         "wait_estimate_range": _wt.format_range(est_minutes),
-        "care_recommendation": _maybe_json(p.get("care_recommendation")),
+        "care_recommendation": care,
     }
 
 
@@ -227,6 +249,36 @@ def resolve_patient(
     )
 
     return {"success": True, "seen_at": now, "local_retention_until": short_ttl}
+
+
+class ChosenOrdersBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    orders: list[str] = Field(..., max_length=80)
+
+
+@router.put("/patients/{patient_id}/orders")
+def choose_orders(
+    hospital_id: str = Path(...),
+    patient_id: str = Path(...),
+    body: ChosenOrdersBody = ...,
+    caller: dict = Depends(require_clinician),
+) -> dict:
+    """Keep which suggested orders a clinician picked. This records the choice; it sends nothing to a lab."""
+    p = tenancy.require_patient(patient_id, hospital_id)
+    audit(caller, "patients.choose_orders", patient_id=patient_id)
+    suggested = _maybe_json(p.get("workup_orders")) or {}
+    known = {o for kind in ("labs", "imaging", "monitoring", "consults") for o in suggested.get(kind) or []}
+    picked = list(dict.fromkeys(body.orders))
+    if not known.issuperset(picked):
+        raise HTTPException(status_code=422, detail="The suggestions changed. Reload the chart and pick again.")
+    chosen = {
+        "orders": picked,
+        "by": caller.get("name") or "Clinician",
+        "at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+    }
+    storage.update_patient(patient_id, {"chosen_orders": json.dumps(chosen)})
+    return {"chosen_orders": chosen}
 
 
 # --- helpers -------------------------------------------------------------------------

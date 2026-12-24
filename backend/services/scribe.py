@@ -151,6 +151,6 @@ async def generate_clinical_note_async(
 
 def _fallback(transcript: str) -> str:
     return (
-        "Not summarised. In the patient's words: "
+        "Not summarized. In the patient's words: "
         f"{transcript[:200].strip() if transcript else 'nothing recorded'}"
     )

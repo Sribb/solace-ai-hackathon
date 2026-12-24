@@ -76,7 +76,7 @@ def group_encounters(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     threads: list[dict[str, Any]] = []
     for note in sorted(notes, key=lambda n: _parse_date(n.get("date"))):
-        cc = str(note.get("chief_complaint", "")).strip()
+        cc = str(note.get("chief_complaint") or "").strip()
         placed = False
         for thread in threads:
             if _cc_similar(cc, thread["chief_complaint"]):
@@ -86,7 +86,7 @@ def group_encounters(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not placed:
             threads.append({
                 "thread_id": f"t{len(threads) + 1}",
-                "chief_complaint": cc or "unspecified",
+                "chief_complaint": cc or "Reason not given",
                 "visits": [note],
             })
     for thread in threads:
@@ -128,6 +128,26 @@ Rules:
 """
 
 
+def _first_sentence(text: Any) -> str:
+    return re.split(r"(?<=[.!?])\s+", str(text or "").strip())[0][:240]
+
+
+def _from_notes(threads: list[dict[str, Any]], count: int) -> dict[str, Any]:
+    """The visits in order, in the notes' own words. No trajectory is guessed."""
+    def line(visit: dict[str, Any]) -> str:
+        return ": ".join(x for x in (str(visit.get("date") or "No date"), _first_sentence(visit.get("note_text"))) if x)
+
+    return {
+        "available": True, "ai_generated": False, "encounter_threads": threads,
+        "narrative_summary": (f"{count} visit{'s' if count != 1 else ''} about {len(threads)} "
+                              f"problem{'s' if len(threads) != 1 else ''}: "
+                              + ", ".join(t["chief_complaint"] for t in threads) + "."),
+        "threads": [{"thread_id": t["thread_id"], "chief_complaint": t["chief_complaint"], "trajectory": "unclear",
+                     "summary": "\n".join(line(v) for v in t["visits"])} for t in threads],
+        "active_problems": [], "interventions_tried": [], "open_questions_for_clinician": [],
+    }
+
+
 def stitch(notes: list[dict[str, Any]]) -> dict[str, Any]:
     """notes: [{'visit_index': int|str, 'date': str, 'note_text': str, 'chief_complaint': str}].
 
@@ -141,7 +161,7 @@ def stitch(notes: list[dict[str, Any]]) -> dict[str, Any]:
     threads = group_encounters(notes)
 
     if not claude.available():
-        return {"available": False, "reason": "no_input_or_key", "encounter_threads": threads}
+        return _from_notes(threads, len(notes))
 
     payload = json.dumps({"threads": threads, "visit_count": len(notes)})[:14000]
     try:
@@ -157,7 +177,7 @@ def stitch(notes: list[dict[str, Any]]) -> dict[str, Any]:
         return {"available": True, "encounter_threads": threads, **json.loads(text)}
     except Exception as e:
         log.warning("multi_encounter stitch failed: %s", e)
-        return {"available": False, "error": str(e), "encounter_threads": threads}
+        return _from_notes(threads, len(notes))
 
 
 _HUDDLE_SYSTEM = """You parse a multi-speaker rounds / huddle transcript into a structured team \
@@ -210,14 +230,56 @@ def _speaker_label_count(transcript: str) -> int:
     return len({lbl.strip().lower() for lbl in labels})
 
 
+_SAID = re.compile(r"^\s*(?P<who>[A-Za-z][\w .,'/-]{0,40}?):\s*(?P<said>.+)$")
+_PATIENT_LABEL = re.compile(r"\b((?:bed|room|rm)\s*#?\s*\d+\w?|(?:mr|mrs|ms|mx)\.?\s+[A-Z][\w'-]+)", re.I)
+_TO_DO = re.compile(r"\b(will|please|need(s)? to|let'?s|can you|make sure|start|stop|order|repeat|check|call|page|hold|give|send|discharge|"
+                    r"consult|follow up)\b", re.I)
+
+
+def _huddle_by_rule(transcript: str) -> dict[str, Any]:
+    """Sort what was said by patient, and pull out the lines that ask for something."""
+    patients: dict[str, dict[str, Any]] = {}
+    speakers: list[str] = []
+    team: list[str] = []
+    current: dict[str, Any] | None = None
+    for raw in transcript.splitlines():
+        if not raw.strip():
+            continue
+        named = _SAID.match(raw)
+        who, said = (named["who"].strip(), named["said"].strip()) if named else ("", raw.strip())
+        if who and who not in speakers:
+            speakers.append(who)
+        for sentence in (s for s in re.split(r"(?<=[.!?;])\s+", said) if s.strip()):
+            if label := _PATIENT_LABEL.search(sentence):
+                name = re.sub(r"\s+", " ", label.group(1)).strip()
+                current = patients.setdefault(name.lower(), {
+                    "patient_label": name[0].upper() + name[1:], "team_decisions": [], "action_items": [], "said": []})
+            if current is None:
+                team.append(sentence)
+            elif _TO_DO.search(sentence):
+                current["action_items"].append({"action": sentence, "owner": who, "by_when": ""})
+            else:
+                current["said"].append(sentence)
+    return {
+        "available": True, "ai_generated": False, "speaker_count": len(speakers),
+        "speakers": [{"speaker_id": s, "inferred_role": s, "confidence": "", "evidence": ""} for s in speakers],
+        "patients": [{**{k: v for k, v in p.items() if k != "said"},
+                      "ipass": {"illness_severity": "", "patient_summary": " ".join(p["said"]), "action_list": [],
+                                "situation_awareness": "", "synthesis_prompt": ""}} for p in patients.values()],
+        "team_followups": team if patients else [],
+    }
+
+
 def parse_huddle(transcript: str, *, ward_context: str = "") -> dict[str, Any]:
     """Parse a 3+ speaker rounds transcript into per-patient I-PASS sign-outs.
 
     Returns 'speaker_count' (locally detected) and, on success, a model-built
     'speakers' roster with inferred roles plus per-patient 'ipass' blocks.
     """
-    if not claude.available() or not transcript.strip():
+    if not transcript.strip():
         return {"available": False, "reason": "no_input_or_key"}
+    if not claude.available():
+        return _huddle_by_rule(transcript)
 
     speaker_count = _speaker_label_count(transcript)
     user = (
@@ -238,4 +300,4 @@ def parse_huddle(transcript: str, *, ward_context: str = "") -> dict[str, Any]:
         return {"available": True, "speaker_count": speaker_count, **json.loads(text)}
     except Exception as e:
         log.warning("huddle parse failed: %s", e)
-        return {"available": False, "error": str(e), "speaker_count": speaker_count}
+        return _huddle_by_rule(transcript)

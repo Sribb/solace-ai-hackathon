@@ -12,6 +12,12 @@
 const STORAGE_KEY = "solace.session.v1";
 const IDLE_TIMEOUT_MS = 15 * 60 * 1000; // 15 min
 
+/** Fired on this window whenever the session is saved or cleared. See useSession. */
+export const SESSION_EVENT = "solace:session";
+function announce() {
+  window.dispatchEvent(new Event(SESSION_EVENT));
+}
+
 export type Session = {
   token: string;
   clinician_id: string;
@@ -19,17 +25,16 @@ export type Session = {
   role: string;
   hospital_id: string;
   expires_at: number; // unix seconds
-  // Optional EHR provenance — present when the clinician signed in via SMART-on-FHIR.
-  // Tells the dashboard which vendor to badge and where to issue live FHIR queries.
-  ehr_vendor?: string;        // "epic" | "cerner" | "athena"
-  ehr_label?: string;         // "Epic" | "Oracle Cerner" | "Athenahealth"
-  ehr_color?: string;         // brand accent hex
-  ehr_sandbox?: boolean;      // true = non-PHI demo / sandbox
-  fhir_base_url?: string;
+  /** The hospital record system this session is connected to. Its tokens stay on the server. */
+  ehr?: { vendor: string; label: string; color: string; place: string; test: boolean };
 };
 
 // Read from localStorage primarily; fall back to sessionStorage for any clinician
 // who's still mid-session under the old storage model. Same-tab logic is unchanged.
+export function readRawSession(): string | null {
+  return _read(STORAGE_KEY);
+}
+
 function _read(key: string): string | null {
   return localStorage.getItem(key) ?? sessionStorage.getItem(key);
 }
@@ -51,21 +56,41 @@ export function loadSession(): Session | null {
 }
 
 export function saveSession(sess: Session): void {
+  endedBecause = null;
   localStorage.setItem(STORAGE_KEY, JSON.stringify(sess));
   // Drop any leftover sessionStorage copy from older builds so loadSession is unambiguous.
   sessionStorage.removeItem(STORAGE_KEY);
   bumpActivity();
+  announce();
 }
 
-export function clearSession(): void {
+// Why the last session ended, for the sign-in screen to explain. In memory only: the
+// board that knows the reason is unmounted by the time sign-in appears.
+let endedBecause: string | null = null;
+export function sessionEndedBecause(): string | null {
+  return endedBecause;
+}
+
+export function clearSession(reason: string | null = null): void {
+  endedBecause = reason;
   localStorage.removeItem(STORAGE_KEY);
   localStorage.removeItem(STORAGE_KEY + ".lastActivity");
   sessionStorage.removeItem(STORAGE_KEY);
   sessionStorage.removeItem(STORAGE_KEY + ".lastActivity");
+  lastBump = 0;
+  announce();
 }
 
+// localStorage writes are synchronous, and this runs on every mousemove. Recording
+// activity to within five seconds is plenty for a 15 minute timeout.
+const BUMP_EVERY_MS = 5_000;
+let lastBump = 0;
+
 export function bumpActivity(): void {
-  localStorage.setItem(STORAGE_KEY + ".lastActivity", String(Date.now()));
+  const now = Date.now();
+  if (now - lastBump < BUMP_EVERY_MS) return;
+  lastBump = now;
+  localStorage.setItem(STORAGE_KEY + ".lastActivity", String(now));
 }
 
 export function isIdleExpired(): boolean {

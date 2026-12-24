@@ -1,5 +1,6 @@
-"""Per-call session state. Backed by `solace-calls` DynamoDB table in AWS mode,
-in-memory dict in local mode. Lifetime is one phone call (or one simulator session).
+"""Per-call session state. Backed by `solace-calls` DynamoDB table in AWS mode and
+by the shared store in local and hosted modes, so the next turn of a conversation can
+be answered by a different copy of the server.
 """
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from db import shared_store
 from lib.config import settings
 from services.voice_agent import dialogue
 
@@ -19,10 +21,20 @@ log = logging.getLogger(__name__)
 TABLE = "solace-calls"
 TTL_DAYS = 90
 
-# In-memory store for local mode + as a hot cache for AWS mode (one call's
-# turn-taking happens inside a few minutes, so a Lambda warm container can
-# answer without re-fetching DDB on every webhook).
+_KIND = "voice_call"
+_KEEP_SECONDS = 7 * 86400
+
+# Hot cache for AWS mode only (one call's turn-taking happens inside a few minutes,
+# so a Lambda warm container can answer without re-fetching DDB on every webhook).
 _calls: dict[str, dict[str, Any]] = {}
+
+
+def _save(rec: dict[str, Any]) -> None:
+    if settings.solace_mode == "aws":
+        _calls[rec["call_id"]] = rec
+        _ddb_put(rec)
+    else:
+        shared_store.put(_KIND, rec["call_id"], rec, ttl=_KEEP_SECONDS)
 
 
 def _now_iso() -> str:
@@ -60,21 +72,21 @@ def start(*, hospital_id: str, caller_phone: str | None, language: str, channel:
         "intake": dialogue.IntakeState(language=(language or "en")[:2]).to_dict(),
         "ttl": int(time.time()) + TTL_DAYS * 86400,
     }
-    _calls[call_id] = record
-    if settings.solace_mode == "aws":
-        _ddb_put(record)
+    _save(record)
+    if settings.solace_mode != "aws":
+        shared_store.add_to_group(_KIND, hospital_id, call_id, ttl=_KEEP_SECONDS)
     return record
 
 
 def get(call_id: str) -> dict[str, Any] | None:
+    if settings.solace_mode != "aws":
+        return shared_store.get(_KIND, call_id)
     if call_id in _calls:
         return _calls[call_id]
-    if settings.solace_mode == "aws":
-        rec = _ddb_get(call_id)
-        if rec:
-            _calls[call_id] = rec
-        return rec
-    return None
+    rec = _ddb_get(call_id)
+    if rec:
+        _calls[call_id] = rec
+    return rec
 
 
 def update(call_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
@@ -83,9 +95,7 @@ def update(call_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
         return None
     rec.update(patch)
     rec["updated_at"] = _now_iso()
-    _calls[call_id] = rec
-    if settings.solace_mode == "aws":
-        _ddb_put(rec)
+    _save(rec)
     return rec
 
 
@@ -96,8 +106,7 @@ def append_turn(call_id: str, *, role: str, text: str) -> None:
     rec.setdefault("transcript", []).append({
         "role": role, "text": text[:1000], "ts": _now_iso(),
     })
-    if settings.solace_mode == "aws":
-        _ddb_put(rec)
+    _save(rec)
 
 
 def append_tool(call_id: str, *, name: str, tool_input: dict[str, Any], result_summary: str) -> None:
@@ -110,8 +119,7 @@ def append_tool(call_id: str, *, name: str, tool_input: dict[str, Any], result_s
         "result_summary": result_summary[:300],
         "ts": _now_iso(),
     })
-    if settings.solace_mode == "aws":
-        _ddb_put(rec)
+    _save(rec)
 
 
 def get_intake(call_id: str) -> dict[str, Any] | None:
@@ -143,9 +151,7 @@ def save_intake(call_id: str, intake: dict[str, Any]) -> None:
     # Normalize through IntakeState so a malformed dict can never corrupt a row.
     rec["intake"] = dialogue.IntakeState.from_dict(intake).to_dict()
     rec["updated_at"] = _now_iso()
-    _calls[call_id] = rec
-    if settings.solace_mode == "aws":
-        _ddb_put(rec)
+    _save(rec)
 
 
 def end(call_id: str, *, disposition: str) -> None:
@@ -157,14 +163,13 @@ def end(call_id: str, *, disposition: str) -> None:
     rec["ended_at"] = _now_iso()
     if rec.get("started_at"):
         rec["duration_seconds"] = max(0, _seconds_between(rec["started_at"], rec["ended_at"]))
-    if settings.solace_mode == "aws":
-        _ddb_put(rec)
+    _save(rec)
 
 
 def list_recent(*, hospital_id: str, limit: int = 20) -> list[dict[str, Any]]:
     if settings.solace_mode == "aws":
         return _ddb_query_recent(hospital_id, limit)
-    rows = [r for r in _calls.values() if r.get("hospital_id") == hospital_id]
+    rows = shared_store.in_group(_KIND, hospital_id)
     rows.sort(key=lambda r: r.get("started_at", ""), reverse=True)
     return rows[:limit]
 

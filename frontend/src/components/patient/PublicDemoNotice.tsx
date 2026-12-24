@@ -29,7 +29,7 @@ export function PublicDemoNotice({ language }: { language: LangCode }) {
   return (
     <p
       role="note"
-      className="rounded-lg border border-[#B7791F]/40 bg-[#FFF8E6] px-4 py-3 text-[14px] leading-relaxed text-ink"
+      className="rounded-xl bg-warning-container px-4 py-3.5 text-[15px] leading-relaxed text-ink"
     >
       {TEXT[language]}
     </p>

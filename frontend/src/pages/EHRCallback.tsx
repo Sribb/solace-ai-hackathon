@@ -1,123 +1,78 @@
-import { useEffect, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
-import { Loader2, ShieldCheck, AlertOctagon } from "lucide-react";
-import { api } from "../lib/api";
-import { saveSession, type Session } from "../lib/session";
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { TripStatus } from "../components/ehr/TripStatus";
+import { currentTrip, finishTrip } from "../lib/ehr";
+import { errorText } from "../lib/errors";
 
-/**
- * SMART-on-FHIR redirect target.
- *
- * The backend redirects here with a one-time `handoff_code` query param.
- * We exchange that code via POST /api/auth/ehr/exchange to get the real
- * session payload (JWT, clinician identity, EHR vendor info). The code
- * is consumed atomically -- replay attempts fail.
- *
- * This replaces the old approach of passing JWT directly in the URL,
- * which exposed tokens in browser history, CloudFront logs, and referrer
- * headers (HIPAA violation).
- */
+type Outcome = { title: string; text: string; chosen?: boolean };
+
+const PROBLEMS: Record<string, (place: string) => Outcome> = {
+  cancelled: (place) => ({ title: "You didn't connect", text: `Nothing was shared from ${place}. You can try again whenever you like.`, chosen: true }),
+  refused: (place) => ({
+    title: `${place} said no`,
+    text: "Its record system wouldn't let Solace connect. Your hospital's IT team may need to approve Solace first.",
+  }),
+  expired: () => ({ title: "That took too long", text: "For safety, each sign-in works once and only for 10 minutes. Start again and you'll be right back." }),
+};
+
+/** Where the hospital sends the browser back to. */
 export default function EHRCallback() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
-  const [error, setError] = useState<string | null>(null);
+  const [trip] = useState(currentTrip);
+  const [stopped, setStopped] = useState<Outcome | null>(null);
+  const [held, setHeld] = useState<{ who: string; place: string } | null>(null);
+  const ran = useRef(false); // the code works once, and React runs effects twice in development
+
+  // The address could have been typed by anyone, so only a plain workspace name is used from it.
+  const asked = params.get("hospital") ?? "";
+  const hospitalId = trip?.hospitalId ?? (/^[a-z0-9-]{1,64}$/i.test(asked) ? asked : "demo");
+  const place = trip?.place || "the hospital";
+  const home = `/${hospitalId}/clinician`;
 
   useEffect(() => {
-    const err = params.get("error");
-    if (err) {
-      setError(prettyError(err));
-      return;
+    if (ran.current) return;
+    ran.current = true;
+    const code = params.get("code");
+    const problem = params.get("problem");
+    if (problem || !code) return setStopped((PROBLEMS[problem ?? ""] ?? PROBLEMS.expired)(place));
+    if (!trip) {
+      return setStopped({ title: "This sign-in started somewhere else", text: "It can only be finished in the tab where it began. Start again from here." });
     }
+    finishTrip(code, trip).then(
+      (done) => {
+        if (done.status === "needs_link") return setHeld({ who: done.who, place: done.place });
+        const person = done.person && `${home}/tools?tab=records&person=${encodeURIComponent(done.person)}`;
+        navigate(person || trip.backTo, { replace: true });
+      },
+      (e) => setStopped({ title: "We couldn't finish that", text: errorText(e, `${place} signed you in, but we couldn't connect. Please start again.`) }),
+    );
+  }, [params, navigate, trip, place, home]);
 
-    const handoffCode = params.get("handoff_code");
-    if (!handoffCode) {
-      setError("EHR sign-in returned without a handoff code.");
-      return;
-    }
-
-    // Exchange the one-time code for the real session
-    api
-      .post("/api/auth/ehr/exchange", { handoff_code: handoffCode })
-      .then(({ data }) => {
-        const sess: Session = {
-          token: data.token,
-          clinician_id: data.clinician_id,
-          name: data.name,
-          role: data.role,
-          hospital_id: data.hospital_id,
-          expires_at: data.expires_at,
-          ehr_vendor: data.ehr_vendor,
-          ehr_label: data.ehr_label,
-          ehr_color: data.ehr_color,
-          ehr_sandbox: data.ehr_sandbox,
-          fhir_base_url: data.fhir_base_url,
-        };
-        if (!sess.token || !sess.hospital_id) throw new Error("incomplete session payload");
-        saveSession(sess);
-        navigate(`/${sess.hospital_id}/clinician`, { replace: true });
-      })
-      .catch((e: any) => {
-        const detail = e?.response?.data?.detail;
-        if (detail === "invalid or expired handoff code") {
-          setError("Sign-in link expired or was already used. Please sign in again.");
-        } else {
-          setError(`Could not complete EHR sign-in: ${detail || e?.message || "unknown error"}`);
-        }
-      });
-  }, [params, navigate]);
-
-  return (
-    <div
-      className="min-h-screen flex items-center justify-center p-6"
-      style={{
-        background:
-          "radial-gradient(800px 500px at 30% -10%, rgba(203,227,233,0.35) 0%, transparent 55%), " +
-          "radial-gradient(600px 400px at 100% 110%, rgba(64,99,114,0.15) 0%, transparent 55%), " +
-          "#F3F4F4",
-      }}
-    >
-      <div
-        className="w-full max-w-sm bg-surface-lowest rounded-xl shadow-card p-8 flex flex-col gap-4 text-center"
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
+  if (held) {
+    return (
+      <TripStatus
+        look="next"
+        title="One more step, just this once"
+        text={`${held.place} knows you as ${held.who}. Sign in to Solace the usual way now, and we'll connect the two. After that, your hospital sign-in is all you need.`}
       >
-        {!error ? (
-          <>
-            <ShieldCheck className="mx-auto text-primary" size={32} aria-hidden="true" />
-            <div className="text-sm font-semibold tracking-tight">Finishing EHR sign-in...</div>
-            <div className="text-xs text-text-muted">
-              Verifying your Practitioner record and issuing a Solace session.
-            </div>
-            <Loader2 className="mx-auto animate-spin text-primary mt-2" size={20} aria-hidden="true" />
-          </>
-        ) : (
-          <>
-            <AlertOctagon className="mx-auto text-error" size={32} aria-hidden="true" />
-            <div className="text-sm font-semibold tracking-tight">EHR sign-in failed</div>
-            <div className="text-xs text-text-muted">{error}</div>
-            <button
-              type="button"
-              onClick={() => navigate("/demo/clinician", { replace: true })}
-              className="mt-2 h-10 rounded-md bg-primary text-white text-sm font-semibold hover:bg-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2 focus-visible:ring-offset-surface transition-colors"
-            >
-              Back to sign-in
-            </button>
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function prettyError(code: string): string {
-  switch (code) {
-    case "token_exchange_failed":
-      return "We couldn't exchange the EHR auth code for a session. Try signing in again.";
-    case "session_issue_failed":
-      return "Your EHR identity verified, but Solace couldn't issue a session. Contact admin.";
-    case "invalid_state":
-      return "Sign-in link expired. Please start again.";
-    default:
-      return code;
+        <Link to={home} replace className="btn btn-primary btn-lg w-full">
+          Sign in to Solace
+        </Link>
+      </TripStatus>
+    );
   }
+  if (stopped) {
+    return (
+      <TripStatus look={stopped.chosen ? "back" : "stopped"} title={stopped.title} text={stopped.text}>
+        <Link to={`/${hospitalId}/ehr${trip ? `?back=${encodeURIComponent(trip.backTo)}` : ""}`} replace className="btn btn-primary btn-lg w-full">
+          Try again
+        </Link>
+        <Link to={trip?.backTo ?? home} replace className="btn btn-quiet w-full">
+          Back to Solace
+        </Link>
+      </TripStatus>
+    );
+  }
+  return <TripStatus look="working" title="Almost there" text={`Finishing your sign-in with ${place}.`} />;
 }

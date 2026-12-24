@@ -1,59 +1,54 @@
+import { Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
-import PatientIntake from "./pages/PatientIntake";
-import PatientResult from "./pages/PatientResult";
-import ClinicianDashboard from "./pages/ClinicianDashboard";
-import QRCard from "./pages/QRCard";
-import VoiceAgent from "./pages/VoiceAgent";
-import EHRCallback from "./pages/EHRCallback";
-import PatientPrintView from "./pages/PatientPrintView";
-import PatientSchedule from "./pages/PatientSchedule";
-import WorkflowsAdmin from "./pages/WorkflowsAdmin";
-import ClinicianScribe from "./pages/ClinicianScribe";
-import ClinicianLetters from "./pages/ClinicianLetters";
-import ClinicianInbox from "./pages/ClinicianInbox";
-import ClinicianTools from "./pages/ClinicianTools";
-import ClinicianOps from "./pages/ClinicianOps";
-import PatientDetailPage from "./pages/PatientDetailPage";
-import ClinicianLanding from "./pages/ClinicianLanding";
-import AuthVerify from "./pages/AuthVerify";
-import ShowcaseDemo from "./pages/ShowcaseDemo";
+import ClinicianShell from "./components/shell/ClinicianShell";
+import * as pages from "./lib/pages";
 
 // Per-hospital routes. Rendered once under the bare `/:hospitalId` prefix
 // (legacy, keeps `/demo` working) and once under `/h/:hospitalId` (provisioned
 // hospital workspaces). Both bind the same `:hospitalId` param, so every page
 // reads its workspace identically via useParams().
 function hospitalRoutes(prefix: string) {
-  return [
-    <Route key={`${prefix}-intake`} path={`${prefix}/:hospitalId`} element={<PatientIntake />} />,
-    <Route key={`${prefix}-verify`} path={`${prefix}/:hospitalId/auth/verify`} element={<AuthVerify />} />,
-    <Route key={`${prefix}-qr`} path={`${prefix}/:hospitalId/qr`} element={<QRCard />} />,
-    <Route key={`${prefix}-schedule`} path={`${prefix}/:hospitalId/schedule`} element={<PatientSchedule />} />,
-    <Route key={`${prefix}-result`} path={`${prefix}/:hospitalId/result/:patientId`} element={<PatientResult />} />,
-    <Route key={`${prefix}-clin`} path={`${prefix}/:hospitalId/clinician`} element={<ClinicianDashboard />} />,
-    <Route key={`${prefix}-print`} path={`${prefix}/:hospitalId/clinician/print/:patientId`} element={<PatientPrintView />} />,
-    <Route key={`${prefix}-wf`} path={`${prefix}/:hospitalId/clinician/workflows`} element={<WorkflowsAdmin />} />,
-    <Route key={`${prefix}-scribe`} path={`${prefix}/:hospitalId/clinician/scribe`} element={<ClinicianScribe />} />,
-    <Route key={`${prefix}-detail`} path={`${prefix}/:hospitalId/clinician/patient/:patientId`} element={<PatientDetailPage />} />,
-    <Route key={`${prefix}-detail-scribe`} path={`${prefix}/:hospitalId/clinician/patient/:patientId/scribe`} element={<ClinicianScribe />} />,
-    <Route key={`${prefix}-letters`} path={`${prefix}/:hospitalId/clinician/letters`} element={<ClinicianLetters />} />,
-    <Route key={`${prefix}-inbox`} path={`${prefix}/:hospitalId/clinician/inbox`} element={<ClinicianInbox />} />,
-    <Route key={`${prefix}-tools`} path={`${prefix}/:hospitalId/clinician/tools`} element={<ClinicianTools />} />,
-    <Route key={`${prefix}-ops`} path={`${prefix}/:hospitalId/clinician/ops`} element={<ClinicianOps />} />,
-  ];
+  const root = `${prefix}/:hospitalId`;
+  return (
+    <Route key={root}>
+      <Route path={root} element={<pages.PatientIntake.Component />} />
+      <Route path={`${root}/auth/verify`} element={<pages.AuthVerify.Component />} />
+      <Route path={`${root}/ehr`} element={<pages.ConnectHospital.Component />} />
+      <Route path={`${root}/ehr/open`} element={<pages.EHROpen.Component />} />
+      <Route path={`${root}/qr`} element={<pages.QRCard.Component />} />
+      <Route path={`${root}/schedule`} element={<pages.PatientSchedule.Component />} />
+      <Route path={`${root}/result/:patientId`} element={<pages.PatientResult.Component />} />
+      {/* Paper, so it stays outside the shell. */}
+      <Route path={`${root}/clinician/print/:patientId`} element={<pages.PatientPrintView.Component />} />
+      <Route path={`${root}/clinician`} element={<ClinicianShell />}>
+        <Route index element={<pages.ClinicianDashboard.Component />} />
+        <Route path="workflows" element={<pages.WorkflowsAdmin.Component />} />
+        <Route path="scribe" element={<pages.ClinicianScribe.Component />} />
+        <Route path="patient/:patientId" element={<pages.PatientDetailPage.Component />} />
+        <Route path="patient/:patientId/scribe" element={<pages.ClinicianScribe.Component />} />
+        <Route path="letters" element={<pages.ClinicianLetters.Component />} />
+        <Route path="inbox" element={<pages.ClinicianInbox.Component />} />
+        <Route path="tools" element={<pages.ClinicianTools.Component />} />
+        <Route path="ops" element={<pages.ClinicianOps.Component />} />
+      </Route>
+    </Route>
+  );
 }
 
 export default function App() {
   return (
-    <Routes>
-      <Route path="/" element={<Navigate to="/demo" replace />} />
-      <Route path="/clinicians" element={<ClinicianLanding />} />
-      {/* Standalone split-screen showcase: patient intake + live clinician dashboard. */}
-      <Route path="/showcase" element={<ShowcaseDemo />} />
-      <Route path="/voice" element={<VoiceAgent />} />
-      <Route path="/ehr/callback" element={<EHRCallback />} />
-      {hospitalRoutes("")}
-      {hospitalRoutes("/h")}
-      <Route path="*" element={<Navigate to="/demo" replace />} />
-    </Routes>
+    <Suspense fallback={<div className="min-h-[100dvh] bg-bed" />}>
+      <Routes>
+        <Route path="/" element={<Navigate to="/demo" replace />} />
+        <Route path="/clinicians" element={<pages.ClinicianLanding.Component />} />
+        {/* Standalone split-screen showcase: patient intake + live clinician dashboard. */}
+        <Route path="/showcase" element={<pages.ShowcaseDemo.Component />} />
+        <Route path="/voice" element={<pages.VoiceAgent.Component />} />
+        <Route path="/ehr/callback" element={<pages.EHRCallback.Component />} />
+        {hospitalRoutes("")}
+        {hospitalRoutes("/h")}
+        <Route path="*" element={<Navigate to="/demo" replace />} />
+      </Routes>
+    </Suspense>
   );
 }

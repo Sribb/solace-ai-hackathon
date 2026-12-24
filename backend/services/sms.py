@@ -213,20 +213,20 @@ _DISCHARGE_RETURN: dict[str, str] = {
 _REMINDER_BODY: dict[str, str] = {
     "en": (
         "{name}, reminder: your visit at {hospital} is {when}. "
-        "Confirmation: {code}. Reply CANCEL to reschedule."
+        "Confirmation: {code}. To cancel, enter this code on our booking page or call us."
     ),
     "es": (
         "{name}, recordatorio: su cita en {hospital} es {when}. "
-        "Confirmacion: {code}. Responda CANCEL para reprogramar."
+        "Confirmacion: {code}. Para cancelar, escriba este codigo en nuestra pagina de citas o llamenos."
     ),
     "zh": (
         "{name}，提醒：您在 {hospital} 的预约"
         "时间为 {when}。确认码：{code}。"
-        "回复 CANCEL 可重新安排。"
+        "如需取消，请在预约页面输入此确认码，或致电我们。"
     ),
     "vi": (
         "{name}, nhac nho: cuoc hen cua ban tai {hospital} la {when}. "
-        "Ma xac nhan: {code}. Tra loi CANCEL de doi lich."
+        "Ma xac nhan: {code}. De huy, nhap ma nay tren trang dat lich hoac goi cho chung toi."
     ),
 }
 

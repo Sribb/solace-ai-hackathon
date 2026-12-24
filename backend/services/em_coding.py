@@ -69,6 +69,14 @@ _HOSPITAL_LEVELS = [
     {"code": "99239", "level": 2, "mdm": "discharge", "time_min": (31, 999), "patient": "discharge"},
 ]
 
+# Emergency department visits (2023 AMA). Decision-making sets the level; time never does.
+_EMERGENCY_LEVELS = [
+    {"code": "99282", "level": 2, "mdm": "straightforward", "time_min": None, "patient": "emergency"},
+    {"code": "99283", "level": 3, "mdm": "low",             "time_min": None, "patient": "emergency"},
+    {"code": "99284", "level": 4, "mdm": "moderate",        "time_min": None, "patient": "emergency"},
+    {"code": "99285", "level": 5, "mdm": "high",            "time_min": None, "patient": "emergency"},
+]
+
 # MDM tier ordering for ranking / comparison.
 _MDM_ORDER = {"straightforward": 0, "low": 1, "moderate": 2, "high": 3}
 
@@ -77,12 +85,20 @@ _MDM_ORDER = {"straightforward": 0, "low": 1, "moderate": 2, "high": 3}
 _ELEMENT_RANK = {
     "minimal": 1, "straightforward": 1, "none": 1, "self-limited": 1, "minor": 1,
     "low": 2, "limited": 2, "stable": 2,
-    "moderate": 3, "extensive": 3,
-    "high": 4, "severe": 4, "extensive-high": 4,
+    "moderate": 3,
+    # In the AMA table "extensive" data is the top row, beside high risk.
+    "extensive": 4, "high": 4, "severe": 4, "extensive-high": 4,
 }
 
 _SETTING_OUTPATIENT = "outpatient"
 _SETTING_HOSPITAL = "hospital"
+_SETTING_EMERGENCY = "emergency"
+
+_LEVELS = {
+    _SETTING_OUTPATIENT: _OUTPATIENT_LEVELS,
+    _SETTING_HOSPITAL: _HOSPITAL_LEVELS,
+    _SETTING_EMERGENCY: _EMERGENCY_LEVELS,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -128,8 +144,8 @@ _SYSTEM_MDM = """You extract E&M leveling elements from a clinical encounter not
 
 Output:
 {
-  "setting": "outpatient | hospital",
-  "patient_type": "new | established | initial | subsequent | discharge",
+  "setting": "outpatient | hospital | emergency",
+  "patient_type": "new | established | initial | subsequent | discharge | emergency",
   "mdm": {
     "problems_addressed": "minimal | low | moderate | high",
     "problems_detail": "short clause naming the problems and their status",
@@ -145,8 +161,8 @@ Output:
 }
 
 Rules:
-- setting = hospital only if the note documents inpatient/observation/admission care; else outpatient.
-- patient_type: outpatient -> new|established; hospital -> initial|subsequent|discharge.
+- setting = hospital only if the note documents inpatient/observation/admission care; emergency for an emergency department visit; else outpatient.
+- patient_type: outpatient -> new|established; hospital -> initial|subsequent|discharge; emergency -> emergency.
 - Score each MDM element strictly on 2021/2023 AMA criteria. Do not inflate.
 - total_time_minutes: only fill if the note explicitly states total time on the date of encounter; else null and time_documented=false.
 - Never invent. If an element is undocumented, score it the lowest plausible tier.
@@ -226,9 +242,11 @@ def _time_crosscheck(setting: str, patient_filter: str,
                      total_minutes: float | None) -> dict[str, Any]:
     """Map documented total time to its own E&M code and report it as an
     independent cross-check against the MDM-derived level."""
+    if setting == _SETTING_EMERGENCY:
+        return {"documented": False, "note": "Emergency visits are leveled by decision-making, never by time."}
     if total_minutes is None:
         return {"documented": False, "note": "No total time documented; MDM-only leveling."}
-    table = _OUTPATIENT_LEVELS if setting == _SETTING_OUTPATIENT else _HOSPITAL_LEVELS
+    table = _LEVELS[setting]
     fam = [c for c in table if c["patient"] == patient_filter] or table
     match = None
     for c in fam:
@@ -253,7 +271,7 @@ def _build_em_ranking(setting: str, patient_filter: str, mdm: dict[str, str],
                       time_check: dict[str, Any]) -> list[dict[str, Any]]:
     """Produce a top-3 ranked E&M list with supporting documentation,
     confidence, and a flag where the time-based code disagrees."""
-    table = _OUTPATIENT_LEVELS if setting == _SETTING_OUTPATIENT else _HOSPITAL_LEVELS
+    table = _LEVELS[setting]
     leveling = _level_by_mdm(mdm)
     ranked = _rank_em_codes(table, patient_filter, leveling["mdm_tier"])[:3]
     time_code = time_check.get("time_based_code")
@@ -275,7 +293,7 @@ def _build_em_ranking(setting: str, patient_filter: str, mdm: dict[str, str],
             "code": c["code"],
             "level": c["level"],
             "mdm": c["mdm"],
-            "time_min": list(c["time_min"]),
+            "time_min": list(c["time_min"]) if c["time_min"] else None,
             "confidence": round(conf, 2),
             "supporting_documentation": support,
             "rank": i + 1,
@@ -411,7 +429,7 @@ def _suggest_modifiers(em_code: str | None, cpt_candidates: list[dict[str, Any]]
         mods.append({
             "modifier": "59",
             "attach_to": cpt_codes[1],
-            "reason": "Distinct procedural service — separate site/session/lesion "
+            "reason": "Distinct procedural service: separate site/session/lesion "
                       "from the other procedure(s) billed.",
             "confidence": 0.5,
             "requires": "Document separate anatomic site, session, or lesion; "
@@ -470,6 +488,42 @@ def _call_codes(note_text: str) -> dict[str, Any]:
 # Public entrypoint — signature stable
 # ---------------------------------------------------------------------------
 
+def visit_level(
+    *, setting: str, patient_type: str, problems: str, data: str, risk: str, minutes: float | None = None
+) -> dict[str, Any]:
+    """The visit code from a clinician's own choices. No model, so it always works.
+
+    The AMA lets an office or hospital visit be billed on decision-making or on
+    total time, whichever is higher. Emergency visits use decision-making only,
+    and discharge days use time only.
+    """
+    table = [c for c in _LEVELS[setting] if c["patient"] == patient_type]
+    if not table:
+        raise ValueError("That kind of patient doesn't go with that setting.")
+    by_time = [c for c in table if c["time_min"] and minutes is not None and minutes >= c["time_min"][0]]
+    timed = by_time[-1] if by_time else None
+
+    if patient_type == "discharge":
+        chosen, tier, based_on = timed or table[0], None, "time"
+    else:
+        tier = _level_by_mdm(
+            {"problems_addressed": problems, "data_reviewed": data, "risk_of_complications": risk}
+        )["mdm_tier"]
+        wanted = _MDM_ORDER[tier]
+        reached = [c for c in table if _MDM_ORDER[c["mdm"]] <= wanted]
+        # The lowest hospital code covers "straightforward or low".
+        chosen, based_on = reached[-1] if reached else table[0], "decision_making"
+        if timed and timed["level"] > chosen["level"]:
+            chosen, based_on = timed, "time"
+    return {
+        "code": chosen["code"],
+        "level": chosen["level"],
+        "decision_making": tier,
+        "based_on": based_on,
+        "minutes_needed": chosen["time_min"][0] if chosen["time_min"] else None,
+    }
+
+
 def suggest(note_text: str, *, established_patient: bool = True) -> dict[str, Any]:
     """Suggest E&M level, ICD-10, CPT, and modifiers for an encounter note.
 
@@ -495,7 +549,7 @@ def suggest(note_text: str, *, established_patient: bool = True) -> dict[str, An
 
     # --- Setting & patient family resolution -------------------------------
     setting = mdm_parsed.get("setting", _SETTING_OUTPATIENT)
-    if setting not in (_SETTING_OUTPATIENT, _SETTING_HOSPITAL):
+    if setting not in _LEVELS:
         setting = _SETTING_OUTPATIENT
 
     patient_type = mdm_parsed.get("patient_type", "")
@@ -503,6 +557,9 @@ def suggest(note_text: str, *, established_patient: bool = True) -> dict[str, An
         if patient_type not in ("new", "established"):
             patient_type = "established" if established_patient else "new"
         establish = patient_type == "established"
+    elif setting == _SETTING_EMERGENCY:
+        patient_type = "emergency"
+        establish = established_patient
     else:
         if patient_type not in ("initial", "subsequent", "discharge"):
             patient_type = "subsequent"

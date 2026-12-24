@@ -5,12 +5,12 @@ import {
   PanelLeft,
   PanelRight,
   RefreshCw,
-  RotateCcw,
   Smartphone,
-  Stethoscope,
 } from "lucide-react";
-import { loginClinician, resetDemo } from "../lib/api";
+import { loginClinician } from "../lib/api";
 import { saveSession } from "../lib/session";
+import { ResetDemoButton } from "../components/ui/ResetDemoButton";
+import { Logo } from "../components/ui/Logo";
 
 // Standalone split-screen showcase: patient intake (left) and the live clinician
 // dashboard (right) side by side, each a same-origin iframe of the real /demo
@@ -28,7 +28,6 @@ const MAX_PCT = 80;
 export default function ShowcaseDemo() {
   const [ready, setReady] = useState(false);
   const [nonce, setNonce] = useState(0); // bump to remount both iframes
-  const [resetting, setResetting] = useState(false);
 
   // Resizable split — leftPct is the patient pane's share of the width.
   const [leftPct, setLeftPct] = useState(45);
@@ -90,77 +89,54 @@ export default function ShowcaseDemo() {
     setNonce((n) => n + 1);
   }
 
-  async function handleReset() {
-    if (resetting) return;
-    if (!window.confirm("Reset the demo? Clears walk-in patients and restores the seeded ones.")) return;
-    setResetting(true);
-    try {
-      await resetDemo(DEMO_HOSPITAL);
-    } catch {
-      /* non-fatal */
-    } finally {
-      setResetting(false);
-      reloadBoth();
-    }
-  }
-
   const leftStyle = isWide ? { width: `${leftPct}%` } : undefined;
   const iframeInteractivity = dragging ? ("none" as const) : ("auto" as const);
 
   return (
-    <div className="h-[100dvh] flex flex-col bg-surface-low overflow-hidden">
+    <div className="flex h-[100dvh] flex-col overflow-hidden bg-bed">
       {/* Top bar */}
-      <header className="h-14 shrink-0 flex items-center justify-between px-4 sm:px-6 bg-surface-lowest border-b border-line">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <Stethoscope size={20} className="text-primary shrink-0" aria-hidden />
-          <span className="text-base font-semibold tracking-editorial">Solace</span>
-          <span className="hidden sm:inline text-[11px] uppercase tracking-wider text-text-muted font-semibold border-l border-line pl-2.5 ml-1 truncate">
-            Live walkthrough · patient to clinician
+      <header className="flex min-h-16 shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2 sm:px-6">
+        <div className="flex min-w-0 items-center gap-4">
+          <Logo size={18} />
+          <span className="hidden truncate text-[15px] text-text-muted lg:inline">
+            Check in on the left, and watch the patient show up on the right.
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Split presets — only meaningful on wide screens */}
           {isWide && (
-            <div className="hidden md:inline-flex items-center rounded-md bg-surface-low ring-1 ring-line p-0.5 mr-1">
+            <div className="well mr-1 hidden items-center p-1 md:inline-flex">
               <PresetButton label="Bigger patient screen" icon={PanelLeft} active={leftPct >= 60} onClick={() => setLeftPct(65)} />
-              <PresetButton label="Even split" icon={null} active={leftPct > 40 && leftPct < 60} onClick={() => setLeftPct(50)} text="50/50" />
+              <PresetButton label="Even split" icon={null} active={leftPct > 40 && leftPct < 60} onClick={() => setLeftPct(50)} text="Even" />
               <PresetButton label="Bigger clinician screen" icon={PanelRight} active={leftPct <= 40} onClick={() => setLeftPct(32)} />
             </div>
           )}
-          <span className="hidden lg:inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-success">
-            <span className="h-2 w-2 rounded-full bg-success animate-pulse" /> Live
-          </span>
           <button
             onClick={reloadBoth}
-            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md text-[12px] font-semibold text-text-muted hover:text-ink hover:bg-surface-low transition-colors"
+            className="btn btn-quiet"
             title="Reload both panels"
           >
             <RefreshCw size={14} aria-hidden /> Reload
           </button>
-          <button
-            onClick={handleReset}
-            disabled={resetting}
-            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md text-[12px] font-semibold text-text-muted hover:text-error hover:bg-surface-low transition-colors disabled:opacity-50"
-            title="Reset demo data"
-          >
-            <RotateCcw size={14} aria-hidden /> {resetting ? "Resetting…" : "Reset demo"}
-          </button>
+          <ResetDemoButton hospitalId={DEMO_HOSPITAL} onDone={reloadBoth} />
         </div>
       </header>
+
+      <h1 className="sr-only">Solace demo: the patient and the clinician, side by side</h1>
 
       {/* Split panes */}
       <div
         ref={splitRef}
-        className={`flex-1 min-h-0 flex flex-col lg:flex-row ${dragging ? "select-none cursor-col-resize" : ""}`}
+        className={`flex min-h-0 flex-1 flex-col px-2 pb-2 lg:flex-row ${dragging ? "select-none cursor-col-resize" : ""}`}
       >
         {/* Patient — phone-framed on large screens */}
         <section
           style={leftStyle}
-          className="flex flex-col min-h-0 flex-1 lg:flex-none border-b lg:border-b-0 border-line"
+          className="flex min-h-0 flex-1 flex-col lg:flex-none"
         >
-          <PaneLabel icon={Smartphone} title="Patient" subtitle="Waiting-room intake" />
-          <div className="flex-1 min-h-0 bg-surface-low flex justify-center p-0 lg:p-5">
-            <div className="w-full lg:max-w-[430px] h-full lg:rounded-2xl lg:shadow-card overflow-hidden bg-surface-lowest lg:border lg:border-line">
+          <PaneLabel icon={Smartphone} title="Patient" subtitle="On their phone, in the waiting room" />
+          <div className="flex min-h-0 flex-1 justify-center">
+            <div className="h-full w-full overflow-hidden rounded-2xl bg-surface-lowest shadow-card lg:max-w-[430px]">
               <iframe
                 key={`patient-${nonce}`}
                 src={`/${DEMO_HOSPITAL}`}
@@ -184,12 +160,10 @@ export default function ShowcaseDemo() {
               setDragging(true);
             }}
             onDoubleClick={() => setLeftPct(50)}
-            className={`relative w-1.5 shrink-0 cursor-col-resize bg-line hover:bg-primary/50 transition-colors ${
-              dragging ? "bg-primary" : ""
-            }`}
-            title="Drag to resize · double-click for 50/50"
+            className={`group relative w-4 shrink-0 cursor-col-resize`}
+            title="Drag to resize. Double-click to split evenly."
           >
-            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 h-10 w-5 rounded-full bg-surface-lowest ring-1 ring-line shadow-soft flex items-center justify-center">
+            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 flex h-12 w-4 rounded-full bg-surface-lowest shadow-soft group-hover:shadow-card items-center justify-center">
               <GripVertical size={14} className="text-text-muted" aria-hidden />
             </div>
           </div>
@@ -197,8 +171,8 @@ export default function ShowcaseDemo() {
 
         {/* Clinician — fills the remaining space */}
         <section className="flex flex-col min-h-0 flex-1">
-          <PaneLabel icon={Monitor} title="Clinician" subtitle="Triage dashboard (auto-updates)" />
-          <div className="flex-1 min-h-0 bg-surface">
+          <PaneLabel icon={Monitor} title="Clinician" subtitle="Updates on its own" />
+          <div className="min-h-0 flex-1 overflow-hidden rounded-2xl bg-surface shadow-card">
             {ready ? (
               <iframe
                 key={`clinician-${nonce}`}
@@ -209,18 +183,13 @@ export default function ShowcaseDemo() {
               />
             ) : (
               <div className="w-full h-full flex items-center justify-center text-sm text-text-muted">
-                Preparing the clinician workspace…
+                Getting the clinician side ready
               </div>
             )}
           </div>
         </section>
       </div>
 
-      {/* Footer hint */}
-      <footer className="shrink-0 hidden sm:block px-6 py-2 bg-surface-lowest border-t border-line text-[12px] text-text-muted text-center">
-        Drag the divider to resize either screen. Complete the check-in on the left. The patient
-        appears on the clinician queue at right within a few seconds.
-      </footer>
     </div>
   );
 }
@@ -235,10 +204,10 @@ function PaneLabel({
   subtitle: string;
 }) {
   return (
-    <div className="shrink-0 flex items-center gap-2 px-4 py-2.5 bg-surface-lowest border-b border-line">
+    <div className="flex shrink-0 items-center gap-2 px-2 py-2">
       <Icon size={15} className="text-primary shrink-0" aria-hidden />
-      <span className="text-sm font-semibold text-ink">{title}</span>
-      <span className="text-[11px] text-text-muted truncate">· {subtitle}</span>
+      <span className="text-[15px] font-medium">{title}</span>
+      <span className="truncate text-[13px] text-text-muted">{subtitle}</span>
     </div>
   );
 }
@@ -263,7 +232,7 @@ function PresetButton({
       title={label}
       aria-label={label}
       aria-pressed={active}
-      className={`inline-flex items-center justify-center gap-1 h-7 px-2 rounded text-[11px] font-semibold transition-colors ${
+      className={`inline-flex items-center justify-center gap-1 h-8 rounded-md px-2.5 text-[13px] font-medium transition-colors ${
         active ? "bg-surface-lowest text-ink shadow-soft" : "text-text-muted hover:text-ink"
       }`}
     >

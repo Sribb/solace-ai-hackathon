@@ -262,23 +262,16 @@ class TestEHRVendorRegistry:
         import lib.ehr_vendors as ehr_vendors
         assert hasattr(ehr_vendors, "EHRVendor")
 
-    def test_ehr_vendor_to_public_dict_hides_secrets(self):
+    def test_ehr_vendor_to_public_dict_hides_secrets(self, monkeypatch):
         import lib.ehr_vendors as ehr_vendors
-        vendor = ehr_vendors.EHRVendor(
-            id="smart", label="SMART Sandbox", color="#0a84ff",
-            fhir_base_url="https://launch.smarthealthit.org/v/r4/fhir",
-            authorize_url="https://launch.smarthealthit.org/v/r4/auth/authorize",
-            token_url="https://launch.smarthealthit.org/v/r4/auth/token",
-            client_id="solace-demo", scopes=("openid", "fhirUser"),
-            sandbox=True)
-        public = vendor.to_public_dict()
-        assert public == {
-            "id": "smart", "label": "SMART Sandbox",
-            "color": "#0a84ff", "sandbox": True,
-        }
+        vendor = ehr_vendors.VENDORS["epic"]
+        monkeypatch.setenv("SOLACE_EPIC_CLIENT_ID", "the-client-id")
+        monkeypatch.setenv("SOLACE_EPIC_CLIENT_SECRET", "the-secret")
+        assert vendor.client_id() == "the-client-id"
         # Secrets must never reach the frontend.
-        assert "client_id" not in public
-        assert "token_url" not in public
+        shown = vendor.to_public_dict()
+        assert (shown["id"], shown["label"], shown["adds"]) == ("epic", "Epic", ["Notes", "Diagnoses"])
+        assert "the-secret" not in str(shown) and "the-client-id" not in str(shown)
 
 
 # ==========================================================================

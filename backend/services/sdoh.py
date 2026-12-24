@@ -45,8 +45,8 @@ DOMAINS: tuple[str, ...] = (
 # SDoH ICD-10 Z-code mapping (Z55-Z65 family). These are billable on a claim and
 # drive risk adjustment + population-health reporting.
 Z_CODE_MAP: dict[str, dict[str, str]] = {
-    "homelessness":         {"code": "Z59.0",  "label": "Homelessness"},
-    "housing_instability":  {"code": "Z59.1",  "label": "Inadequate housing"},
+    "homelessness":         {"code": "Z59.00", "label": "Homelessness"},
+    "housing_instability":  {"code": "Z59.811", "label": "Housing instability, at risk of homelessness"},
     "food_insecurity":      {"code": "Z59.41", "label": "Food insecurity"},
     "transportation":       {"code": "Z59.82", "label": "Transportation insecurity"},
     "utilities":            {"code": "Z59.12", "label": "Inadequate housing utilities"},
@@ -61,17 +61,17 @@ Z_CODE_MAP: dict[str, dict[str, str]] = {
 # Community-resource category per domain — these are the canonical FindHelp /
 # Unite Us service-category taxonomy terms a referral routes against.
 RESOURCE_CATEGORY: dict[str, str] = {
-    "homelessness":         "Housing — emergency shelter",
-    "housing_instability":  "Housing — rent assistance & stability",
-    "food_insecurity":      "Food — food banks & SNAP enrollment",
-    "transportation":       "Transit — medical & daily transportation",
-    "utilities":            "Utilities — LIHEAP & utility assistance",
-    "interpersonal_safety": "Safety — domestic violence support & shelter",
-    "financial_strain":     "Financial — emergency assistance & benefits",
-    "social_isolation":     "Community — peer & senior support programs",
-    "childcare":            "Childcare — subsidized care & vouchers",
-    "education":            "Education — adult literacy & GED programs",
-    "incarceration":        "Reentry — justice-involved support services",
+    "homelessness":         "Housing: emergency shelter",
+    "housing_instability":  "Housing: rent assistance & stability",
+    "food_insecurity":      "Food: food banks & SNAP enrollment",
+    "transportation":       "Transit: medical & daily transportation",
+    "utilities":            "Utilities: LIHEAP & utility assistance",
+    "interpersonal_safety": "Safety: domestic violence support & shelter",
+    "financial_strain":     "Financial: emergency assistance & benefits",
+    "social_isolation":     "Community: peer & senior support programs",
+    "childcare":            "Childcare: subsidized care & vouchers",
+    "education":            "Education: adult literacy & GED programs",
+    "incarceration":        "Reentry: justice-involved support services",
 }
 
 # Domains where a positive screen is clinically high-acuity and should be acted

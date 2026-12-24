@@ -39,6 +39,8 @@ class PrescriptionBody(BaseModel):
     cautions: str = Field("", max_length=1_000)
     prescribed_by: str = Field("Clinician", max_length=200)
     source: str = Field("manual", max_length=40)  # "manual" | "ai_suggested_accepted"
+    # Set once the clinician has read the warnings and still wants it.
+    warnings_read: bool = False
 
 
 @router.post("/patients/{patient_id}/prescriptions")
@@ -53,14 +55,25 @@ def create_prescription(
         raise HTTPException(status_code=400, detail="drug is required")
     patient = tenancy.require_patient(patient_id, hospital_id)
 
+    # Allergies and interactions are checked here, so no screen can skip them.
+    active = [str(p.get("drug") or "") for p in storage.list_prescriptions(patient_id)]
+    warnings = prescription.warnings_for(body.drug, patient, active)
+    if warnings and not body.warnings_read:
+        raise HTTPException(status_code=409, detail={
+            "code": "drug_warnings", "message": "Read these warnings before you prescribe it.", "warnings": warnings,
+        })
+
     record = {
         "prescription_id": str(uuid.uuid4()),
         "patient_id": patient_id,
         "hospital_id": hospital_id,
         "prescribed_at": _now_iso(),
         "clinician_id": caller.get("clinician_id"),
-        **body.model_dump(),
+        **body.model_dump(exclude={"warnings_read"}),
     }
+    if warnings:
+        read = "; ".join(w["text"] for w in warnings)
+        record["cautions"] = f"{record['cautions']} Prescribed after reading: {read}".strip()[:2000]
     if caller.get("auth_method") == "jwt" and caller.get("name"):
         record["prescribed_by"] = caller["name"]
     storage.add_prescription(record)

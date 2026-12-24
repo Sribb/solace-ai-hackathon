@@ -1,76 +1,273 @@
+@import "@fontsource-variable/instrument-sans/wght.css";
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  /* Clinical Sanctuary tokens */
-  --color-primary: #2a474e;
-  --color-primary-container: #3b5e67;
-  --color-primary-hover: #223b41;
-  --color-primary-fixed: #cbe3e9;
-  --color-primary-dim: #d8ecf0;
-  --color-secondary: #406372;
-  --color-secondary-container: #cadce7;
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
 
-  --surface: #f8f9f9;
-  --surface-lowest: #ffffff;
-  --surface-low: #f3f4f4;
-  --surface-high: #e7e8e8;
+  body {
+    margin: 0;
+    @apply bg-bed font-sans font-normal text-ink;
+    letter-spacing: -0.0075em;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
 
-  --ink: #1a2023;
-  --text-muted: #4a5557;
-  --line: rgba(74, 85, 87, 0.2);
+  h1,
+  h2,
+  h3 {
+    letter-spacing: -0.0225em;
+    text-wrap: balance;
+  }
 
-  --error: #ba1a1a;
-  --error-container: #ffdad6;
+  h1 {
+    letter-spacing: -0.0275em;
+  }
 
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 12px;
-  --radius-xl: 20px;
+  p {
+    text-wrap: pretty;
+  }
 
-  --shadow-soft: 0 4px 16px rgba(42, 71, 78, 0.04);
-  --shadow-card: 0 8px 24px rgba(42, 71, 78, 0.06);
-  --shadow-lifted: 0 16px 48px rgba(42, 71, 78, 0.08);
+  /* Notes and letters are for reading, so they use the same type as everything else. */
+  pre {
+    font-family: inherit;
+  }
+
+  ::selection {
+    background: #cde9df;
+    color: #141413;
+  }
+
+  /* Blue is for focus and nothing else. */
+  :focus-visible {
+    outline: 2px solid #3b96ff;
+    outline-offset: 2px;
+  }
 }
 
-html,
-body,
-#root {
-  height: 100%;
+@layer components {
+  /* ── Surfaces ─────────────────────────────────────────────────────────── */
+
+  /* White card. The default container for anything on the bed. */
+  .panel {
+    @apply rounded-xl bg-surface-lowest shadow-soft;
+  }
+
+  /* The landing's signature: a soft raised slab that holds white cards. */
+  .slab {
+    border-radius: 24px;
+    background: linear-gradient(180deg, #ffffff 0%, #f7f5f2 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.95),
+      inset 0 0 0 1px rgba(141, 138, 134, 0.14),
+      0 3px 6px -2px rgba(141, 138, 134, 0.1),
+      0 16px 32px -8px rgba(141, 138, 134, 0.1),
+      0 32px 56px -16px rgba(141, 138, 134, 0.1);
+  }
+
+  /* Carved in rather than raised: input wells, tab tracks, code output. */
+  .well {
+    @apply rounded-lg;
+    background: linear-gradient(180deg, rgba(141, 138, 134, 0.07) 0, rgba(141, 138, 134, 0) 45%), #f7f5f2;
+    box-shadow:
+      inset 0 1px 2px rgba(141, 138, 134, 0.16),
+      inset 0 0 0 1px rgba(141, 138, 134, 0.14);
+  }
+
+  /* ── Buttons ──────────────────────────────────────────────────────────── */
+  .btn {
+    @apply inline-flex h-10 select-none items-center justify-center gap-2 whitespace-nowrap rounded-md px-4 text-sm font-semibold;
+    transition:
+      background-color 0.15s ease-in-out,
+      box-shadow 0.15s ease-in-out,
+      color 0.15s ease-in-out,
+      transform 0.1s ease-in-out;
+  }
+  .btn:active {
+    transform: scale(0.985);
+  }
+  .btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+  .btn-sm {
+    @apply h-8 gap-1.5 rounded px-3 text-[13px];
+  }
+  .btn-lg {
+    @apply h-[52px] rounded-lg px-6 text-base;
+  }
+  .btn-primary {
+    @apply bg-primary text-white;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      0 0 0 1px #085442,
+      0 1px 2px rgba(10, 15, 13, 0.2);
+  }
+  .btn-primary:hover:not(:disabled) {
+    @apply bg-primary-hover;
+  }
+  .btn-secondary {
+    @apply text-ink;
+    background: linear-gradient(180deg, #ffffff 0, #f7f5f2 100%);
+    box-shadow:
+      0 0 0 1px rgba(71, 69, 67, 0.13),
+      0 1px 2px rgba(71, 69, 67, 0.06);
+  }
+  .btn-secondary:hover:not(:disabled) {
+    background: #fff;
+    box-shadow:
+      0 0 0 1px rgba(71, 69, 67, 0.2),
+      0 3px 6px -2px rgba(71, 69, 67, 0.1);
+  }
+  .btn-danger {
+    @apply bg-error text-white;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      0 0 0 1px #9f182d;
+  }
+  .btn-danger:hover:not(:disabled) {
+    background: #9f182d;
+  }
+  .btn-quiet {
+    @apply text-text-muted;
+  }
+  .btn-quiet:hover:not(:disabled) {
+    @apply text-ink;
+    background: rgba(20, 20, 19, 0.05);
+  }
+
+  /* The landing's call to action: near-black, with a lit green chip. */
+  .cta {
+    @apply inline-flex items-center justify-between gap-4 rounded-lg p-1.5 pl-5 text-base font-bold text-white;
+    background: linear-gradient(180deg, #0d211b, #0d211b);
+    box-shadow:
+      0 0 0 1px #1c5c48,
+      0 1px 2px rgba(10, 15, 13, 0.24);
+    transition: background 0.2s ease-in-out;
+  }
+  .cta:hover:not(:disabled) {
+    background: linear-gradient(180deg, #0d211b, #133a2e);
+  }
+  .cta:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+  .cta-chip {
+    @apply flex h-10 w-12 shrink-0 items-center justify-center rounded;
+    background:
+      radial-gradient(circle at 70% 20%, rgba(152, 235, 205, 0.6), transparent 55%),
+      radial-gradient(circle at 25% 85%, rgba(58, 199, 161, 0.55), transparent 55%),
+      linear-gradient(180deg, #127d61, #0b6b53);
+  }
+  .cta-chip svg {
+    transition: transform 0.3s ease-in-out;
+  }
+  .cta:hover .cta-chip svg {
+    transform: translateX(3px);
+  }
+
+  /* ── Form fields ──────────────────────────────────────────────────────── */
+  .field {
+    @apply h-10 rounded-md bg-surface-lowest px-3 text-sm text-ink placeholder:text-text-muted/70;
+    box-shadow:
+      inset 0 1px 2px rgba(141, 138, 134, 0.12),
+      0 0 0 1px rgba(115, 113, 109, 0.26);
+    transition: box-shadow 0.12s ease-in-out;
+  }
+  textarea.field {
+    @apply h-auto py-2.5 leading-relaxed;
+  }
+  .field:hover {
+    box-shadow:
+      inset 0 1px 2px rgba(141, 138, 134, 0.12),
+      0 0 0 1px rgba(115, 113, 109, 0.42);
+  }
+  .field:focus,
+  .field:focus-visible {
+    outline: none;
+    box-shadow:
+      0 0 0 1px #0b6b53,
+      0 0 0 4px rgba(31, 191, 143, 0.18);
+  }
+  .field[aria-invalid="true"] {
+    box-shadow:
+      0 0 0 1px #cd0037,
+      0 0 0 4px rgba(205, 0, 55, 0.1);
+  }
+  .field-lg {
+    @apply h-[52px] rounded-lg px-4 text-base;
+  }
+
+  /* ── Small text roles ─────────────────────────────────────────────────── */
+
+  /* Names a field or a block. Sentence case: the old all-caps labels are gone. */
+  .label {
+    @apply text-[13px] font-medium text-text-muted;
+  }
+  .tag {
+    @apply inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium;
+  }
+
+  /* ── Light field: the landing's hero, for entry screens ───────────────── */
+  .aurora {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    background-color: #06181a;
+    color: #fff;
+  }
+  .aurora::before,
+  .aurora::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+  }
+  /* The green peaks at 58% because white text sits on it: any brighter drops below 4.5:1.
+     Painted once and never animated, so it costs nothing after first paint. */
+  .aurora::before {
+    background:
+      radial-gradient(ellipse 80% 74% at 10% 8%, rgba(28, 180, 134, 0.58) 0%, rgba(28, 180, 134, 0.43) 34%, rgba(28, 180, 134, 0.12) 62%, transparent 78%),
+      radial-gradient(ellipse 74% 80% at 98% 22%, #0e6aa4 0%, rgba(14, 106, 164, 0.58) 34%, rgba(14, 106, 164, 0.14) 64%, transparent 80%),
+      radial-gradient(ellipse 60% 46% at 90% 104%, rgba(18, 96, 166, 0.6) 0%, rgba(18, 96, 166, 0.24) 40%, transparent 74%);
+  }
+  .aurora::after {
+    opacity: 0.2;
+    mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.42'/%3E%3C/svg%3E");
+  }
+
+  .glass {
+    border-radius: 16px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background:
+      linear-gradient(210deg, rgba(255, 255, 255, 0.15) 0, transparent 30%),
+      linear-gradient(180deg, rgba(6, 59, 46, 0.5) 0, rgba(6, 59, 46, 0.4) 100%);
+  }
+
+  /* The coloured glow the landing sets behind its product figures. */
+  .glow {
+    background:
+      radial-gradient(ellipse 46% 60% at 8% 0%, rgba(31, 191, 143, 0.2), transparent 70%),
+      radial-gradient(ellipse 40% 56% at 96% 4%, rgba(65, 152, 210, 0.16), transparent 70%);
+  }
 }
 
-body {
-  margin: 0;
-  font-family: "DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
-  font-feature-settings: "ss01", "cv11";
-  background: var(--surface);
-  color: var(--ink);
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
-}
-
-h1,
-h2,
-h3,
-.editorial {
-  letter-spacing: -0.03em;
-  font-feature-settings: "ss01", "cv11";
-}
-
-h1 {
-  letter-spacing: -0.04em;
-}
-
-/* No-line rule enforcement — sections rely on surface tiers. */
-.section-surface {
-  background: var(--surface);
-}
-.section-low {
-  background: var(--surface-low);
-}
-.section-lowest {
-  background: var(--surface-lowest);
+@layer utilities {
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -80,5 +277,11 @@ h1 {
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
+  }
+}
+
+@media print {
+  body {
+    background: #fff;
   }
 }

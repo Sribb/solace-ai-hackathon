@@ -8,12 +8,12 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, Path
 from pydantic import BaseModel, Field
 
 from lib import tenancy
 from lib.auth import audit, require_clinician
-from services import ehr_copilot
+from services import ehr_copilot, ehr_live
 
 log = logging.getLogger(__name__)
 
@@ -41,10 +41,7 @@ def copilot_ask(
     # check never sees it: a clinician uses their own hospital in the path and
     # any patient id they like in the payload.
     tenancy.require_patient(body.patient_id, hospital_id)
-    result = ehr_copilot.ask(hospital_id, body.patient_id, body.question)
-    if result.get("error"):
-        raise HTTPException(status_code=503, detail=result["error"])
-    return result
+    return ehr_copilot.ask(hospital_id, body.patient_id, body.question, ehr_live.for_caller(caller))
 
 
 @router.post("/copilot/summary")
@@ -59,10 +56,7 @@ def copilot_summary(
     # check never sees it: a clinician uses their own hospital in the path and
     # any patient id they like in the payload.
     tenancy.require_patient(body.patient_id, hospital_id)
-    result = ehr_copilot.summary(hospital_id, body.patient_id)
-    if result.get("error"):
-        raise HTTPException(status_code=503, detail=result["error"])
-    return result
+    return ehr_copilot.summary(hospital_id, body.patient_id, ehr_live.for_caller(caller))
 
 
 @router.post("/copilot/scan")
@@ -92,4 +86,4 @@ def copilot_autopopulate(
     # check never sees it: a clinician uses their own hospital in the path and
     # any patient id they like in the payload.
     tenancy.require_patient(body.patient_id, hospital_id)
-    return ehr_copilot.autopopulate(hospital_id, body.patient_id)
+    return ehr_copilot.autopopulate(hospital_id, body.patient_id, ehr_live.for_caller(caller))

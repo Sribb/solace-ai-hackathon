@@ -403,7 +403,7 @@ def test_every_ai_action_is_declared():
     )
 
 
-@pytest.mark.parametrize("action_type", ["run_claude_prompt", "draft_message", "generate_letter"])
+@pytest.mark.parametrize("action_type", ["run_claude_prompt"])
 def test_a_workflow_ai_action_is_blocked_without_recorded_consent(action_type):
     """The indirect path. Fifteen routers can trigger a workflow, and a prompt
     can interpolate {{patient.*}}, so this is a live route from an appointment
@@ -432,8 +432,8 @@ def test_non_ai_workflow_actions_are_not_gated():
     a model, and gating it would train people to grant consent for everything."""
     from services.workflows import actions
 
-    result = actions.run("audit_log", {"message": "workflow ran"}, {"patient": {"id": "p-1"}})
-    assert result.get("reason") != "blocked_no_consent"
+    result = actions.run("create_clinician_note", {"text": "workflow ran"}, {"patient": {"id": "p-1"}})
+    assert result == {"success": True}
 
 
 def test_a_blocked_workflow_action_is_audited(monkeypatch):

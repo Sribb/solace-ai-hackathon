@@ -5,11 +5,12 @@ import {
   copilotSummary,
   copilotScan,
   copilotAutopopulate,
-} from "../../../lib/api-ops";
+} from "../../../lib/api-copilot";
 import type {
   CopilotScanItem,
   CopilotAutopopulate,
-} from "../../../lib/api-ops";
+} from "../../../lib/api-copilot";
+import { errorText } from "../../../lib/errors";
 
 /**
  * CopilotTab — an in-app EHR Copilot. Crawls the chart via the agent backend
@@ -21,7 +22,7 @@ import type {
 
 const SUGGESTIONS = [
   "Any prior cardiac workup or admissions?",
-  "Is the patient on anticoagulants — any bleeding risk?",
+  "Is the patient on blood thinners? Any bleeding risk?",
   "Summarize the relevant history for this complaint.",
   "Any medication interactions I should know about?",
 ];
@@ -75,10 +76,10 @@ export default function CopilotTab() {
     setSources([]);
     try {
       const r = await copilotAsk(hospitalId, patientId, text);
-      setAnswer(r.answer || "No answer returned.");
+      setAnswer(r.answer || "Copilot had no answer for that.");
       setSources(Array.from(new Set((r.sources || []).map((s) => s.resource || s.tool))));
-    } catch (e: any) {
-      setError(e?.response?.data?.detail || e?.message || "Copilot is unavailable.");
+    } catch (e) {
+      setError(errorText(e, "Copilot can't answer right now. Please try again."));
     } finally {
       setBusy("");
     }
@@ -91,10 +92,10 @@ export default function CopilotTab() {
     setSources([]);
     try {
       const r = await copilotSummary(hospitalId, patientId);
-      setAnswer(r.answer || "No summary returned.");
+      setAnswer(r.answer || "Copilot had no summary for this patient.");
       setSources(Array.from(new Set((r.sources || []).map((s) => s.resource || s.tool))));
-    } catch (e: any) {
-      setError(e?.response?.data?.detail || e?.message || "Copilot is unavailable.");
+    } catch (e) {
+      setError(errorText(e, "Copilot can't answer right now. Please try again."));
     } finally {
       setBusy("");
     }
@@ -106,8 +107,8 @@ export default function CopilotTab() {
     try {
       const r = await copilotScan(hospitalId, patientId);
       setScanItems(r.items || []);
-    } catch (e: any) {
-      setError(e?.response?.data?.detail || e?.message || "Scan failed.");
+    } catch (e) {
+      setError(errorText(e, "The scan didn't finish. Please try again."));
     } finally {
       setScanning(false);
     }
@@ -119,8 +120,8 @@ export default function CopilotTab() {
     try {
       const r = await copilotAutopopulate(hospitalId, patientId);
       setAuto(r);
-    } catch (e: any) {
-      setError(e?.response?.data?.detail || e?.message || "Autopopulate failed.");
+    } catch (e) {
+      setError(errorText(e, "That didn't fill in. Please try again."));
     } finally {
       setAutoLoading(false);
     }
@@ -129,7 +130,7 @@ export default function CopilotTab() {
   return (
     <div className="space-y-6">
       <header>
-        <h2 className="text-lg font-semibold text-ink">EHR Copilot</h2>
+        <h2 className="text-lg font-medium text-ink">EHR Copilot</h2>
         <p className="text-sm text-text-muted">
           Ask anything about {patient?.name || "this patient"}, get a catch-me-up
           summary, scan for fixable issues, or pull data in from the linked EHR.
@@ -148,40 +149,41 @@ export default function CopilotTab() {
         <button
           onClick={runSummary}
           disabled={busy !== ""}
-          className="rounded-lg bg-primary px-3 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-60"
+          className="btn btn-primary"
         >
           {busy === "summary" ? "Summarizing…" : "Catch me up"}
         </button>
         <button
           onClick={runScan}
           disabled={scanning}
-          className="rounded-lg border border-line bg-surface px-3 py-2 text-sm font-medium text-ink hover:bg-surface-low disabled:opacity-60"
+          className="btn btn-secondary"
         >
           {scanning ? "Scanning…" : "Scan for fixes"}
         </button>
         <button
           onClick={runAutopopulate}
           disabled={autoLoading}
-          className="rounded-lg border border-line bg-surface px-3 py-2 text-sm font-medium text-ink hover:bg-surface-low disabled:opacity-60"
+          className="btn btn-secondary"
         >
           {autoLoading ? "Reading EHR…" : "Autopopulate from EHR"}
         </button>
       </div>
 
       {/* Ask box */}
-      <div className="rounded-xl border border-line bg-surface p-4">
+      <div className="panel p-5">
         <div className="flex gap-2">
           <input
+            aria-label="Ask the chart a question"
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && runAsk(question)}
             placeholder="Ask the chart a question…"
-            className="flex-1 rounded-lg border border-line bg-surface-lowest px-3 py-2 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-primary"
+            className="field flex-1"
           />
           <button
             onClick={() => runAsk(question)}
             disabled={busy !== "" || !question.trim()}
-            className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-60"
+            className="btn btn-primary"
           >
             {busy === "ask" ? "Thinking…" : "Ask"}
           </button>
@@ -194,7 +196,7 @@ export default function CopilotTab() {
                 setQuestion(s);
                 runAsk(s);
               }}
-              className="rounded-full border border-line bg-surface-low px-2.5 py-1 text-xs text-text-muted hover:bg-surface-high hover:text-ink"
+              className="btn btn-secondary btn-sm !rounded-full"
             >
               {s}
             </button>
@@ -206,11 +208,11 @@ export default function CopilotTab() {
             <RichText text={answer} />
             {sources.length > 0 && (
               <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-line pt-2">
-                <span className="text-xs font-medium text-text-muted">Sources:</span>
+                <span className="text-[13px] font-medium text-text-muted">Sources:</span>
                 {sources.map((s) => (
                   <span
                     key={s}
-                    className="rounded-full bg-surface-high px-2 py-0.5 text-[11px] text-text-muted"
+                    className="rounded-full bg-surface-high px-2 py-0.5 text-[13px] text-text-muted"
                   >
                     {s}
                   </span>
@@ -223,8 +225,8 @@ export default function CopilotTab() {
 
       {/* Scan results */}
       {scanItems && (
-        <section className="rounded-xl border border-line bg-surface p-4">
-          <h3 className="mb-3 text-sm font-semibold text-ink">
+        <section className="panel p-5">
+          <h3 className="mb-3 text-[17px] font-medium tracking-editorial text-ink">
             Fixable issues {scanItems.length > 0 && `(${scanItems.length})`}
           </h3>
           {scanItems.length === 0 ? (
@@ -238,13 +240,13 @@ export default function CopilotTab() {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-medium">{it.title}</span>
-                    <span className="text-[11px] font-semibold uppercase tracking-wide">
+                    <span className="text-[13px] font-medium">
                       {it.severity}
                     </span>
                   </div>
-                  {it.detail && <p className="mt-0.5 text-xs opacity-90">{it.detail}</p>}
+                  {it.detail && <p className="mt-0.5 text-[13px] opacity-90">{it.detail}</p>}
                   {it.action && (
-                    <p className="mt-1 text-xs font-medium">→ {it.action}</p>
+                    <p className="mt-1 text-[13px] font-medium">Next: {it.action}</p>
                   )}
                 </li>
               ))}
@@ -255,8 +257,8 @@ export default function CopilotTab() {
 
       {/* Autopopulate review */}
       {auto && (
-        <section className="rounded-xl border border-line bg-surface p-4">
-          <h3 className="mb-1 text-sm font-semibold text-ink">
+        <section className="panel p-5">
+          <h3 className="mb-1 text-[17px] font-medium tracking-editorial text-ink">
             Autopopulate from EHR
           </h3>
           {!auto.linked ? (
@@ -265,7 +267,7 @@ export default function CopilotTab() {
             </p>
           ) : (
             <>
-              <p className="mb-3 text-xs text-text-muted">
+              <p className="mb-3 text-[13px] text-text-muted">
                 Review what the EHR has that isn't on the chart, then accept the
                 additions you want. {auto.source && `Source: ${auto.source}.`}
               </p>
@@ -277,7 +279,7 @@ export default function CopilotTab() {
                         {f.field}
                       </span>
                       {f.has_changes ? (
-                        <label className="flex items-center gap-1.5 text-xs text-primary">
+                        <label className="flex items-center gap-1.5 text-[13px] text-primary">
                           <input
                             type="checkbox"
                             checked={!!accepted[f.field]}
@@ -288,16 +290,16 @@ export default function CopilotTab() {
                           Accept {f.additions.length} from EHR
                         </label>
                       ) : (
-                        <span className="text-xs text-text-muted">in sync</span>
+                        <span className="text-[13px] text-text-muted">in sync</span>
                       )}
                     </div>
-                    <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div className="grid grid-cols-2 gap-3 text-[13px]">
                       <div>
                         <div className="mb-1 text-text-muted">On chart</div>
                         {f.current.length ? (
                           f.current.map((c) => <div key={c} className="text-ink">{c}</div>)
                         ) : (
-                          <div className="italic text-text-muted">—</div>
+                          <div className="text-text-muted">Nothing</div>
                         )}
                       </div>
                       <div>
@@ -317,7 +319,7 @@ export default function CopilotTab() {
                             </div>
                           ))
                         ) : (
-                          <div className="italic text-text-muted">—</div>
+                          <div className="text-text-muted">Nothing</div>
                         )}
                       </div>
                     </div>

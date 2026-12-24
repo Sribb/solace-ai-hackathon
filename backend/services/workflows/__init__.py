@@ -1,13 +1,12 @@
-"""No-code workflow builder.
+"""Workflows: when something happens, do the next step without being asked.
 
-Keragon / Notable-style: hospital admins describe a trigger + a chain of
-actions in a form, and the engine fires the chain whenever the event happens.
+  triggers.py  the events, and the blanks each one can fill into a message
+  actions.py   what a step can do
+  ideas.py     ready-made ones to start from
+  engine.py    fire(event, hospital, context) runs the ones that match
+  phi.py       keeps names, phone numbers and the like out of every step
+  storage.py   where they are kept
 
-Module layout:
-  triggers.py — registry of event names + their payload shapes
-  actions.py  — registry of action types + their handlers (sms, slack, note, etc)
-  engine.py   — fire(event_name, hospital_id, context) — looks up matching
-                workflows and runs them
-  templates.py — pre-built workflows hospitals can clone in one click
-  storage.py  — DDB persistence for solace-workflows
+Two rules hold for everything listed here. Every event is one the app really fires, and
+every step leaves something a person can see. A test checks the first one.
 """

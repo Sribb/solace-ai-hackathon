@@ -18,7 +18,8 @@ from typing import Any
 
 from lib import claude
 from lib.config import settings
-from services import patient_education
+from lib.languages import LANG_NAME
+from services import home_care, patient_education
 
 log = logging.getLogger(__name__)
 
@@ -44,17 +45,7 @@ DISCHARGE_SECTIONS = (
 )
 
 # Mirrors the 20-language patient intake list
-SUPPORTED_LANGUAGES = [
-    "en", "es", "zh", "tl", "vi", "ar", "fr", "ko", "ru", "de",
-    "ht", "pt", "it", "pl", "ja", "fa", "ur", "hi", "bn", "gu",
-]
-
-LANG_NAME = {
-    "en": "English", "es": "Spanish", "zh": "Chinese (Simplified)", "tl": "Tagalog", "vi": "Vietnamese",
-    "ar": "Arabic", "fr": "French", "ko": "Korean", "ru": "Russian", "de": "German",
-    "ht": "Haitian Creole", "pt": "Portuguese", "it": "Italian", "pl": "Polish", "ja": "Japanese",
-    "fa": "Persian/Farsi", "ur": "Urdu", "hi": "Hindi", "bn": "Bengali", "gu": "Gujarati",
-}
+SUPPORTED_LANGUAGES = list(LANG_NAME)
 
 
 _RED_FLAG_SYSTEM = """You produce 4-7 plain-language red-flag return precautions tailored to the assessment. \
@@ -72,7 +63,7 @@ Rules:
 
 def red_flags(assessment: str, language: str = "en") -> list[str]:
     if not claude.available():
-        return ["Worsening symptoms — call our office or go to the ED."]
+        return home_care.warning_lines(home_care.sheet_for(assessment))
     lang_full = LANG_NAME.get(language, "English")
     user = f"Assessment: {assessment}\n\nLanguage: {lang_full}\n\nReturn JSON now."
     try:
@@ -89,7 +80,7 @@ def red_flags(assessment: str, language: str = "en") -> list[str]:
         return out.get("items", [])
     except Exception as e:
         log.warning("red flag gen failed: %s", e)
-        return []
+        return home_care.warning_lines(home_care.sheet_for(assessment))
 
 
 def build_discharge_plan(
@@ -109,7 +100,7 @@ def build_discharge_plan(
         transcript=transcript,
         patient_language=patient_language,
     )
-    rf = red_flags(assessment or summary.get("headline", ""), patient_language)
+    rf = red_flags(assessment or clinician_note or summary.get("headline", ""), patient_language)
     follow_up_text = follow_up or summary.get("when_to_come_back") or ""
 
     # Compose an SMS-friendly body (under 320 chars)
@@ -168,14 +159,11 @@ def tiered_return_precautions(assessment: str, language: str = "en") -> dict[str
         "labels": {tier: human label},
         "language": "..."
       }
-    Falls back to a single conservative ED-tier item if AI is unavailable.
+    Falls back to the standard home-care sheet if AI is unavailable or fails.
     """
+    standard = {"tiers": home_care.tiers(home_care.sheet_for(assessment)), "labels": dict(_TIER_LABEL), "language": "en"}
     if not claude.available():
-        tiers = _empty_tiers()
-        tiers["emergency_department"] = [
-            "Symptoms get worse or you are worried — go to the emergency department."
-        ]
-        return {"tiers": tiers, "labels": dict(_TIER_LABEL), "language": language}
+        return standard
     lang_full = LANG_NAME.get(language, "English")
     user = f"Assessment: {assessment}\n\nLanguage: {lang_full}\n\nReturn JSON now."
     try:
@@ -195,11 +183,7 @@ def tiered_return_precautions(assessment: str, language: str = "en") -> dict[str
         return {"tiers": tiers, "labels": dict(_TIER_LABEL), "language": language}
     except Exception as e:
         log.warning("tiered precaution gen failed: %s", e)
-        tiers = _empty_tiers()
-        tiers["emergency_department"] = [
-            "Symptoms get worse or you are worried — go to the emergency department."
-        ]
-        return {"tiers": tiers, "labels": dict(_TIER_LABEL), "language": language}
+        return standard
 
 
 # ===========================================================================
@@ -235,11 +219,7 @@ def _sectioned_instructions(
 ) -> list[dict[str, Any]]:
     """Claude-generated condition-specific sectioned instructions."""
     if not claude.available():
-        return [{
-            "key": "follow_up",
-            "title": "Follow up",
-            "body": ["Keep your follow-up appointment with your care team."],
-        }]
+        return home_care.sections(home_care.sheet_for(condition, clinician_note))
     lang_full = LANG_NAME.get(language, "English")
     user = (
         f"Condition / assessment: {condition}\n\n"
@@ -274,11 +254,7 @@ def _sectioned_instructions(
         return out
     except Exception as e:
         log.warning("sectioned discharge gen failed: %s", e)
-        return [{
-            "key": "follow_up",
-            "title": "Follow up",
-            "body": ["Keep your follow-up appointment with your care team."],
-        }]
+        return home_care.sections(home_care.sheet_for(condition, clinician_note))
 
 
 def build_detailed_discharge_plan(
@@ -316,7 +292,7 @@ def build_detailed_discharge_plan(
         hospital_name=hospital_name,
         follow_up=follow_up,
     )
-    cond = condition or assessment or base.get("summary", {}).get("headline", "") or ""
+    cond = condition or assessment or clinician_note or base.get("summary", {}).get("headline", "") or ""
 
     sections: list[dict[str, Any]] = []
     tiered: dict[str, Any] = {}
@@ -340,4 +316,7 @@ def build_detailed_discharge_plan(
         "condition": cond,
         "sections": sections,
         "tiered_precautions": tiered,
+        # Without AI the plan is the standard sheet, which exists in English only.
+        "ai_generated": claude.available(),
+        "language": patient_language if claude.available() else "en",
     }

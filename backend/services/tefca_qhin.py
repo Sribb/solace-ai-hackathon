@@ -103,17 +103,17 @@ SYNTHETIC_RECORDS = {
             {"name": "Sutter Health", "city": "Sacramento, CA", "qhin": "Carequality"},
         ],
         "conditions": [
-            {"icd10": "E11.9", "display": "T2DM", "first_documented": "2022-04-12"},
+            {"icd10": "E11.9", "display": "Type 2 diabetes", "first_documented": "2022-04-12"},
             {"icd10": "I10", "display": "Essential hypertension", "first_documented": "2020-09-03"},
         ],
         "medications": [
-            {"name": "metformin 1000 mg PO BID", "last_filled": "2026-04-30"},
-            {"name": "lisinopril 10 mg PO daily", "last_filled": "2026-04-30"},
+            {"name": "Metformin 1000 mg twice a day", "last_filled": "2026-04-30"},
+            {"name": "Lisinopril 10 mg once a day", "last_filled": "2026-04-30"},
         ],
         "allergies": [{"substance": "Penicillin", "reaction": "rash", "severity": "moderate"}],
         "recent_visits": [
-            {"date": "2025-12-04", "type": "outpatient", "facility": "Bay Health System", "reason": "annual physical"},
-            {"date": "2024-08-15", "type": "ED", "facility": "Sutter Health", "reason": "left flank pain → urolithiasis"},
+            {"date": "2025-12-04", "type": "outpatient", "facility": "Bay Health System", "reason": "Yearly checkup"},
+            {"date": "2024-08-15", "type": "ED", "facility": "Sutter Health", "reason": "Left side pain, kidney stone"},
         ],
         "immunizations": [
             {"name": "Influenza", "date": "2025-10-04"},
@@ -134,7 +134,7 @@ def query(*, patient_name: str, patient_dob: str, consent_attestation: bool = Fa
     Synthetic in dev; live network exchange when `USE_REAL_TEFCA=1`.
     """
     if not consent_attestation:
-        return {"error": "patient consent attestation required for IAS flow"}
+        return {"error": "Confirm that the patient agreed before you search."}
     use_real = os.getenv("USE_REAL_TEFCA") == "1"
     if use_real:  # pragma: no cover (no live QHIN endpoint in CI)
         try:
@@ -145,7 +145,7 @@ def query(*, patient_name: str, patient_dob: str, consent_attestation: bool = Fa
             log.warning("Real TEFCA query raised unexpectedly: %s", e)
     record = SYNTHETIC_RECORDS.get(_key(patient_name, patient_dob))
     if not record:
-        return {"found": False, "reason": "no_matching_record_in_synthetic"}
+        return {"found": False, "synthetic": True, "reason": "No outside record matches that name and date of birth."}
     return {
         "found": True,
         "synthetic": True,

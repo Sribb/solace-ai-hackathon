@@ -15,10 +15,11 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 
 from db import storage
-from lib import tenancy
+from lib import ehr_directory, tenancy
 from lib.auth import audit, require_clinician
 from lib.config import settings
-from services import ehr_gateway, fhir_patient_search
+from routers.ehr_connection import say
+from services import ehr_gateway, ehr_live, ehr_shapes, fhir_patient_search
 
 log = logging.getLogger(__name__)
 
@@ -92,12 +93,17 @@ def lookup_by_patient(
     """
     audit(caller, "ehr.lookup_by_patient", patient_id=patient_id)
     p = tenancy.require_patient(patient_id, hospital_id)
+    conn = ehr_live.for_caller(caller)
+    if conn:
+        return _lookup_live(p, conn)
+    if settings.solace_mode != "aws" and not fhir_patient_search.connected():
+        return {"record": None, "reason": "not_connected"}
 
     # 0. Fast-path: patient was already matched to a FHIR Patient at intake.
     # Fetch that exact resource by id — no name/DOB ambiguity.
     backend_choice = (os.environ.get("EHR_BACKEND") or "fhir").lower()
     if backend_choice in {"fhir", "auto"}:
-        stored_fhir_id = (p.get("ehr_fhir_id") or "").strip()
+        stored_fhir_id = fhir_patient_search.linked_id(p)
         if stored_fhir_id:
             try:
                 bundle = fhir_patient_search._search("Patient", {"_id": stored_fhir_id})
@@ -148,8 +154,7 @@ def lookup_by_patient(
             # GSI may not exist on older deployments — fall through to name match.
             log.debug("ehr insurance lookup failed (may be pre-GSI deploy): %s", e)
 
-    # 3. Real FHIR sandbox lookup by first+last+dob (the default backend).
-    # This is the path that powers the demo against real Synthea-generated patients.
+    # 3. Look in the hospital's record system by first name, last name and birth date.
     backend_choice = (os.environ.get("EHR_BACKEND") or "fhir").lower()
     if backend_choice in {"fhir", "auto"} and name:
         try:
@@ -165,9 +170,11 @@ def lookup_by_patient(
         except Exception as e:  # noqa: BLE001
             log.warning("FHIR lookup_by_patient failed, falling through: %s", e)
 
-    # 4. DDB-mock name match (legacy demo path).
+    # 4. Name match in the hospital's own table, which only the AWS setup has.
     if not name:
         return {"record": None, "reason": "patient has no name on file"}
+    if settings.solace_mode != "aws":
+        return {"record": None, "reason": "no_match"}
     try:
         resp = _table().query(
             IndexName="hospital_name-index",
@@ -183,6 +190,24 @@ def lookup_by_patient(
     if not items:
         return {"record": None, "reason": f"no EHR record matching '{name}'"}
     return {"record": _from_ddb(items[0]), "match_method": "name_exact"}
+
+
+def _lookup_live(p: dict[str, Any], conn: ehr_live.Connection) -> dict[str, Any]:
+    """Find this patient with the clinician's own sign-in: the linked record, or a match on
+    name and birth date for the clinician to confirm."""
+    linked = fhir_patient_search.linked_id(p, conn)
+    try:
+        if linked:
+            record = fhir_patient_search.enrich(ehr_live.read(conn, "Patient", linked), conn)
+            return {"record": record, "match_method": "fhir_stored_id"}
+        names = (p.get("name") or "").split()
+        record = fhir_patient_search.match_by_demographics(
+            given=names[0] if names else "", family=names[-1] if len(names) > 1 else "",
+            birth_date=str(p.get("dob") or ""), conn=conn,
+        )
+    except ehr_live.RecordError as e:
+        raise say(e) from e
+    return {"record": record, "match_method": "fhir_demographics"} if record else {"record": None, "reason": "no_match"}
 
 
 # ----------------------------------------------------------------------------------
@@ -239,6 +264,7 @@ class EhrWriteBody(BaseModel):
 
     resource: dict[str, Any] = Field(..., description="FHIR resource dict with a resourceType")
     dry_run: bool = Field(False, description="Preview routing without external I/O")
+    patient_id: str = Field("", max_length=64, description="The chart this comes from")
 
 
 @router.post("/ehr/write-back")
@@ -260,9 +286,14 @@ def write_back(
             status_code=400, detail="resource must include a resourceType",
         )
     audit(
-        caller, "ehr.write_back",
+        caller, "ehr.write_back", patient_id=body.patient_id or None,
         extra={"resource_type": resource_type, "dry_run": body.dry_run},
     )
+    conn = ehr_live.for_caller(caller)
+    if conn:
+        if not body.patient_id:
+            raise HTTPException(status_code=400, detail="Say which chart this comes from.")
+        return _save_live(tenancy.require_patient(body.patient_id, hospital_id), resource, conn, only_show=body.dry_run)
     cfg = _ehr_config(hospital_id)
     try:
         result = ehr_gateway.write_resource(
@@ -279,6 +310,48 @@ def write_back(
             status_code=502, detail="EHR write-back failed",
         ) from e
     return result
+
+
+def _save_live(
+    chart: dict[str, Any], resource: dict[str, Any], conn: ehr_live.Connection, *, only_show: bool,
+) -> dict[str, Any]:
+    """Save with the clinician's own sign-in, and only to the record this chart is linked to.
+    `only_show` stops before sending and returns what would have gone."""
+    linked = fhir_patient_search.linked_id(chart, conn)
+    subject = (resource.get("subject") or {}).get("reference")
+    if not linked or subject != f"Patient/{linked}":
+        raise HTTPException(status_code=409, detail="Link this chart to their hospital record first, so it goes to the right person.")
+    try:
+        fitted = ehr_shapes.fit(conn, resource, linked)
+        return {"ok": True, "vendor": conn.vendor, "sends": fitted} if only_show else ehr_live.create(conn, fitted)
+    except ehr_live.RecordError as e:
+        raise say(e) from e
+
+
+class RecordLinkBody(BaseModel):
+    patient_id: str = Field(..., max_length=64)
+    # A FHIR id. Kept to its own character set because it becomes part of an address.
+    fhir_id: str = Field("", max_length=64, pattern=r"^[A-Za-z0-9\-.]*$")
+
+
+@router.post("/ehr/link")
+def link_record(
+    hospital_id: str = Path(...),
+    body: RecordLinkBody = ...,
+    caller: dict = Depends(require_clinician),
+) -> dict[str, Any]:
+    """Tie a chart to the record a clinician confirmed. An empty id removes the link."""
+    tenancy.require_patient(body.patient_id, hospital_id)
+    audit(caller, "ehr.link" if body.fhir_id else "ehr.unlink", patient_id=body.patient_id)
+    conn = ehr_live.for_caller(caller)
+    if conn and body.fhir_id:
+        try:
+            ehr_live.read(conn, "Patient", body.fhir_id)  # a mistyped ID must not become a link
+        except ehr_live.RecordError as e:
+            raise say(e) from e
+    home = ehr_directory.home(conn.url) if conn and body.fhir_id else ""
+    storage.update_patient(body.patient_id, {"ehr_fhir_id": body.fhir_id, "ehr_home": home})
+    return {"patient_id": body.patient_id, "ehr_fhir_id": body.fhir_id or None}
 
 
 class PatientMatchBody(BaseModel):

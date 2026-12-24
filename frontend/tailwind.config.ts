@@ -1,80 +1,107 @@
 import type { Config } from "tailwindcss";
 
-// Clinical Sanctuary tokens. The "line" token is the ghost-border only (20% opacity);
-// do NOT use it for sectioning — use surface-container tiers for that.
+// The same palette as mysolaceclinic.com (landing/src/styles/tokens.css), under the
+// token names the app already uses. Neutrals are warm. Never add a cool gray, and never
+// reach for Tailwind's slate/blue/rose: every colour on a screen comes from here.
 export default {
   content: ["./index.html", "./src/**/*.{ts,tsx}"],
   theme: {
     extend: {
       colors: {
         primary: {
-          DEFAULT: "#2A474E",
-          container: "#3B5E67",
-          hover: "#223B41",
-          fixed: "#CBE3E9",
-          dim: "#D8ECF0",
+          DEFAULT: "#0B6B53", // the action colour. 6.5:1 on white.
+          container: "#063B2E",
+          hover: "#085442",
+          fixed: "#E7F4EF",
+          dim: "#CDE9DF",
+          bright: "#1FBF8F", // decoration only, never text
         },
         secondary: {
-          DEFAULT: "#406372",
-          container: "#CADCE7",
+          DEFAULT: "#3C5560",
+          container: "#DBE5E9",
         },
+        night: {
+          DEFAULT: "#06181A",
+          soft: "#0D211B",
+        },
+        bed: "#F2F0EB",
         surface: {
-          DEFAULT: "#F8F9F9",
+          DEFAULT: "#FCFAF7",
           lowest: "#FFFFFF",
-          low: "#F3F4F4",
-          high: "#E7E8E8",
+          low: "#F7F5F2",
+          high: "#E8E5DF",
         },
-        ink: "#1A2023",
-        "text-muted": "#4A5557",
-        // Ghost border (outline-variant @ 20%). Use sparingly; never for sections.
-        line: "rgba(74, 85, 87, 0.2)",
+        ink: "#292827",
+        "text-muted": "#66635F",
+        line: "rgba(115, 113, 109, 0.2)",
         error: {
-          DEFAULT: "#BA1A1A",
-          container: "#FFDAD6",
+          DEFAULT: "#CD0037",
+          container: "#FFF0F0",
         },
         warning: {
-          DEFAULT: "#B05436",   // burnt amber — same family as the SHAP positive bar
-          container: "#F8E0CF",
+          DEFAULT: "#A64500",
+          container: "#FFF3E1",
         },
         success: {
-          DEFAULT: "#557D6E",   // muted clinical green — matches SHAP negative bar
-          container: "#D8E7DF",
+          DEFAULT: "#0B6B53",
+          container: "#E7F4EF",
         },
       },
       fontFamily: {
-        sans: ['"DM Sans"', "system-ui", "-apple-system", "Segoe UI", "sans-serif"],
-        heading: ['"DM Sans"', "system-ui", "sans-serif"],
-        body: ['"DM Sans"', "system-ui", "sans-serif"],
-        mono: ['"JetBrains Mono"', "monospace"],
+        sans: ['"Instrument Sans Variable"', "system-ui", "-apple-system", "Segoe UI", "sans-serif"],
+        mono: ["ui-monospace", "SFMono-Regular", "Menlo", "monospace"],
+      },
+      // Matched to the landing's variable-font stems, so nothing in the app is heavier
+      // than the marketing site.
+      fontWeight: {
+        normal: "430",
+        medium: "530",
+        semibold: "580",
+        bold: "600",
+        extrabold: "640",
       },
       letterSpacing: {
-        "editorial": "-0.03em",
-        "editorial-tight": "-0.04em",
+        tight: "-0.02em",
+        editorial: "-0.0225em",
+        "editorial-tight": "-0.0275em",
       },
       borderRadius: {
-        sm: "4px",
-        md: "6px",
-        lg: "12px",
+        sm: "6px",
+        DEFAULT: "8px",
+        md: "10px",
+        lg: "14px",
         xl: "20px",
+        "2xl": "24px",
+        "3xl": "32px",
       },
+      // Pure-Y shadows with a hairline ring. Offset and blur double each step.
       boxShadow: {
-        soft: "0 4px 16px rgba(42, 71, 78, 0.04)",
-        card: "0 8px 24px rgba(42, 71, 78, 0.06)",
-        lifted: "0 16px 48px rgba(42, 71, 78, 0.08)",
-        glass: "0 1px 0 rgba(255,255,255,0.4) inset, 0 8px 32px rgba(42,71,78,0.06)",
+        soft: "0 0 0 1px rgba(71,69,67,0.07), 0 1px 2px rgba(71,69,67,0.05), 0 4px 8px -2px rgba(71,69,67,0.05)",
+        card: "0 0 0 1px rgba(71,69,67,0.06), 0 1px 3px -1.5px rgba(71,69,67,0.14), 0 6px 6px -3px rgba(71,69,67,0.05), 0 12px 16px -6px rgba(71,69,67,0.06)",
+        lifted:
+          "0 0 0 1px rgba(71,69,67,0.06), 0 3px 3px -1.5px rgba(71,69,67,0.04), 0 12px 12px -6px rgba(71,69,67,0.06), 0 24px 24px -12px rgba(71,69,67,0.08), 0 48px 48px -24px rgba(71,69,67,0.10)",
+        glass: "0 -1px 0 rgba(71,69,67,0.08), 0 -12px 32px rgba(71,69,67,0.06)",
       },
       backgroundImage: {
-        "primary-gradient": "linear-gradient(180deg, #3B5E67 0%, #2A474E 100%)",
+        "primary-gradient": "linear-gradient(180deg, #117A5F 0%, #0B6B53 100%)",
+      },
+      transitionTimingFunction: {
+        hero: "cubic-bezier(.191,.703,.704,.952)",
       },
       keyframes: {
         "pulse-ring": {
-          "0%": { boxShadow: "0 0 0 0 rgba(42, 71, 78, 0.28)" },
-          "70%": { boxShadow: "0 0 0 28px rgba(42, 71, 78, 0)" },
-          "100%": { boxShadow: "0 0 0 0 rgba(42, 71, 78, 0)" },
+          "0%": { boxShadow: "0 0 0 0 rgba(31, 191, 143, 0.38)" },
+          "70%": { boxShadow: "0 0 0 28px rgba(31, 191, 143, 0)" },
+          "100%": { boxShadow: "0 0 0 0 rgba(31, 191, 143, 0)" },
+        },
+        rise: {
+          from: { opacity: "0", transform: "translateY(8px)" },
+          to: { opacity: "1", transform: "none" },
         },
       },
       animation: {
         "pulse-ring": "pulse-ring 1.6s ease-out infinite",
+        rise: "rise 0.32s cubic-bezier(.191,.703,.704,.952) both",
       },
     },
   },

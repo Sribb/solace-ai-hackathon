@@ -1,7 +1,9 @@
 import { useState } from "react";
-import { Activity, Info, Loader2, Sparkles } from "lucide-react";
+import { Info, Loader2 } from "lucide-react";
 import { refineTriage } from "../../lib/api";
 import type { RefinedTriage, Vitals } from "../../types";
+import { ESIBadge } from "../patient/ESIBadge";
+import { Section } from "../ui/kit";
 import { TriageReasons } from "./TriageReasons";
 
 type Props = {
@@ -12,14 +14,14 @@ type Props = {
 };
 
 const FIELDS: { key: keyof Vitals; label: string; placeholder: string; step?: string }[] = [
-  { key: "heart_rate", label: "Heart rate (bpm)", placeholder: "80", step: "1" },
-  { key: "systolic_bp", label: "Systolic BP", placeholder: "120", step: "1" },
-  { key: "diastolic_bp", label: "Diastolic BP", placeholder: "80", step: "1" },
-  { key: "respiratory_rate", label: "Resp. rate", placeholder: "16", step: "1" },
-  { key: "temperature_c", label: "Temp (°C)", placeholder: "37.0", step: "0.1" },
-  { key: "spo2", label: "SpO₂ (%)", placeholder: "98", step: "1" },
-  { key: "gcs_total", label: "GCS (3–15)", placeholder: "15", step: "1" },
-  { key: "pain_score", label: "Pain (0–10)", placeholder: "3", step: "1" },
+  { key: "heart_rate", label: "Heart rate", placeholder: "80", step: "1" },
+  { key: "systolic_bp", label: "BP, top", placeholder: "120", step: "1" },
+  { key: "diastolic_bp", label: "BP, bottom", placeholder: "80", step: "1" },
+  { key: "respiratory_rate", label: "Breaths a minute", placeholder: "16", step: "1" },
+  { key: "temperature_c", label: "Temp °C", placeholder: "37.0", step: "0.1" },
+  { key: "spo2", label: "Oxygen, SpO₂ %", placeholder: "98", step: "1" },
+  { key: "gcs_total", label: "GCS (3 to 15)", placeholder: "15", step: "1" },
+  { key: "pain_score", label: "Pain (0 to 10)", placeholder: "3", step: "1" },
 ];
 
 export function VitalsPanel({ hospitalId, patientId, existing, onRefined }: Props) {
@@ -43,9 +45,9 @@ export function VitalsPanel({ hospitalId, patientId, existing, onRefined }: Prop
       const refined = await refineTriage(hospitalId, patientId, payload);
       setResult(refined);
       onRefined?.(refined, payload);
-    } catch (e: any) {
+    } catch (e) {
       setError(
-        e?.response?.status === 422
+        (e as { response?: { status?: number } }).response?.status === 422
           ? "One of these numbers is out of range. Check them and try again."
           : "Could not update the score. Check the connection and try again."
       );
@@ -58,89 +60,79 @@ export function VitalsPanel({ hospitalId, patientId, existing, onRefined }: Prop
   const hasModel = result != null && Object.keys(result.probabilities).length > 0;
 
   return (
-    <div className="rounded-2xl bg-surface-lowest p-5 shadow-ambient">
-      <div className="mb-3 flex items-center gap-2 text-sm font-medium text-primary">
-        <Activity className="h-4 w-4" />
-        Bedside vitals
-      </div>
-
-      <div className="grid grid-cols-2 gap-3">
-        {FIELDS.map(({ key, label, placeholder, step }) => (
-          <label key={key} className="flex flex-col gap-1 text-xs text-secondary">
-            <span className="tracking-tight">{label}</span>
-            <input
-              type="number"
-              step={step || "any"}
-              placeholder={placeholder}
-              value={(vitals[key] as number | null | undefined) ?? ""}
-              onChange={(e) => update(key, e.target.value)}
-              className="rounded-md border border-[rgba(74,85,87,0.2)] bg-surface-low px-3 py-2 text-sm text-primary outline-none focus:ring-2 focus:ring-primary/30"
-            />
-          </label>
-        ))}
-        <label className="col-span-2 flex flex-col gap-1 text-xs text-secondary">
-          <span>Mental status</span>
-          <select
-            value={mentalStatus}
-            onChange={(e) => setMentalStatus(e.target.value)}
-            className="rounded-md border border-[rgba(74,85,87,0.2)] bg-surface-low px-3 py-2 text-sm text-primary outline-none focus:ring-2 focus:ring-primary/30"
-          >
-            {["alert", "confused", "drowsy", "agitated", "unresponsive"].map((o) => (
-              <option key={o} value={o}>
-                {o}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="col-span-2 flex min-h-[44px] items-center gap-2 text-sm text-primary">
-          <input
-            type="checkbox"
-            checked={onOxygen}
-            onChange={(e) => setOnOxygen(e.target.checked)}
-            className="h-5 w-5 accent-current focus:ring-2 focus:ring-primary/30"
-          />
-          On oxygen now
-        </label>
-      </div>
-
-      <button
-        onClick={submit}
-        disabled={loading}
-        className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-md bg-gradient-to-r from-primary to-secondary px-4 py-2.5 text-sm font-medium text-white transition hover:brightness-110 disabled:opacity-60"
+    <Section title="Bedside vitals">
+      <div className="panel p-5 sm:p-6">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
       >
-        {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-        {loading ? "Scoring…" : "Update score"}
-      </button>
+        <div className="grid grid-cols-2 gap-x-3 gap-y-4 sm:grid-cols-4">
+          {FIELDS.map(({ key, label, placeholder, step }) => (
+            <label key={key} className="flex min-w-0 flex-col gap-1.5">
+              <span className="label truncate">{label}</span>
+              <input
+                type="number"
+                inputMode="decimal"
+                step={step || "any"}
+                placeholder={placeholder}
+                value={(vitals[key] as number | null | undefined) ?? ""}
+                onChange={(e) => update(key, e.target.value)}
+                className="field w-full tabular-nums"
+              />
+            </label>
+          ))}
+        </div>
+        <div className="mt-4 flex flex-wrap items-end gap-x-5 gap-y-4">
+          <label className="flex min-w-[160px] flex-col gap-1.5">
+            <span className="label">Mental status</span>
+            <select value={mentalStatus} onChange={(e) => setMentalStatus(e.target.value)} className="field capitalize">
+              {["alert", "confused", "drowsy", "agitated", "unresponsive"].map((o) => (
+                <option key={o} value={o}>
+                  {o}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex h-10 items-center gap-2.5 text-[15px]">
+            <input
+              type="checkbox"
+              checked={onOxygen}
+              onChange={(e) => setOnOxygen(e.target.checked)}
+              className="h-5 w-5 accent-primary"
+            />
+            On oxygen now
+          </label>
+          <button type="submit" disabled={loading} className="btn btn-primary ml-auto">
+            {loading && <Loader2 size={15} className="animate-spin" aria-hidden />}
+            {loading ? "Scoring" : "Update score"}
+          </button>
+        </div>
+      </form>
 
-      {error && <p className="mt-3 text-xs text-[#BA1A1A]">{error}</p>}
+      {error && <p role="alert" className="mt-4 text-[15px] text-error">{error}</p>}
 
       {result && (
-        <div className="mt-5 space-y-4 border-t border-[rgba(74,85,87,0.15)] pt-4">
-          <div className="flex items-baseline gap-3">
-            <div className="text-3xl font-semibold tracking-tight text-primary">
-              ESI {result.esi_level}
-            </div>
-            <div className="text-sm text-secondary">
-              {confidencePct != null ? (
-                <>
-                  Model is {confidencePct}% sure · likely range{" "}
-                  <span className="font-mono text-primary">
-                    {"{" + result.conformal_set.join(",") + "}"}
-                  </span>
-                </>
-              ) : (
-                "Set by a safety rule"
-              )}
-            </div>
+        <div className="mt-6 space-y-5 border-t border-line pt-5">
+          <div className="flex items-center gap-4">
+            <ESIBadge esiLevel={result.esi_level} />
+            <p className="text-[15px] leading-snug text-text-muted">
+              {confidencePct != null
+                ? result.conformal_set.length > 1
+                  ? `The model is ${confidencePct}% sure. It could also be ${result.conformal_set.filter((n) => n !== result.esi_level).join(" or ")}.`
+                  : `The model is ${confidencePct}% sure.`
+                : "A safety rule set this score."}
+            </p>
           </div>
 
           <TriageReasons result={result} />
 
           {hasModel && <div>
-            <div className="mb-1 text-xs uppercase tracking-wider text-secondary">
-              {result.raised_by_rules ? "What the model alone thought" : "Probabilities"}
+            <div className="mb-2 text-[15px] font-medium">
+              {result.raised_by_rules ? "What the model alone thought" : "How likely each priority is"}
             </div>
-            <div className="grid grid-cols-5 gap-1">
+            <div className="grid grid-cols-5 gap-1.5">
               {[1, 2, 3, 4, 5].map((esi) => {
                 const p = result.probabilities[String(esi)] ?? 0;
                 const active = esi === (result.model_esi_level ?? result.esi_level);
@@ -148,11 +140,11 @@ export function VitalsPanel({ hospitalId, patientId, existing, onRefined }: Prop
                   <div
                     key={esi}
                     className={`rounded-md p-2 text-center text-xs ${
-                      active ? "bg-primary text-white" : "bg-surface-low text-secondary"
+                      active ? "bg-primary text-white" : "bg-surface-low text-text-muted"
                     }`}
                   >
-                    <div className="font-semibold">ESI {esi}</div>
-                    <div className="mt-0.5 font-mono">{(p * 100).toFixed(1)}%</div>
+                    <div className="font-semibold">{esi}</div>
+                    <div className="mt-0.5 tabular-nums">{(p * 100).toFixed(1)}%</div>
                   </div>
                 );
               })}
@@ -165,8 +157,8 @@ export function VitalsPanel({ hospitalId, patientId, existing, onRefined }: Prop
             ) || 1;
             return (
               <div>
-                <div className="mb-2 text-xs uppercase tracking-wider text-secondary">
-                  What moved the model · why it said ESI {result.model_esi_level ?? result.esi_level}
+                <div className="mb-2.5 text-[15px] font-medium">
+                  Why the model said {result.model_esi_level ?? result.esi_level}
                 </div>
                 <ul className="space-y-1.5">
                   {result.top_features.slice(0, 5).map((f) => {
@@ -176,23 +168,23 @@ export function VitalsPanel({ hospitalId, patientId, existing, onRefined }: Prop
                     const pushing = f.direction === "increases" || val > 0;
                     return (
                       <li key={f.feature} className="flex items-center gap-2">
-                        <span className="font-mono text-[11px] text-primary truncate w-[35%]">
-                          {f.feature}
+                        <span className="tabular-nums text-xs text-primary truncate w-[35%]">
+                          {f.feature.replace(/_/g, " ")}
                         </span>
-                        <span className="font-mono text-[10px] text-secondary w-[15%] text-right">
+                        <span className="tabular-nums text-xs text-text-muted w-[15%] text-right">
                           {f.value.toFixed(1)}
                         </span>
                         <div className="flex-1 h-2 rounded bg-surface-low relative overflow-hidden">
                           <div
                             className={`absolute top-0 h-full rounded ${
-                              pushing ? "bg-primary" : "bg-secondary/60"
+                              pushing ? "bg-primary" : "bg-text-muted/50"
                             }`}
                             style={{ width: `${pct}%`, left: 0 }}
                           />
                         </div>
                         <span
-                          className={`font-mono text-[10px] w-[14%] text-right ${
-                            pushing ? "text-primary" : "text-secondary"
+                          className={`tabular-nums text-xs w-[14%] text-right ${
+                            pushing ? "text-primary" : "text-text-muted"
                           }`}
                         >
                           {val >= 0 ? "+" : ""}
@@ -202,27 +194,27 @@ export function VitalsPanel({ hospitalId, patientId, existing, onRefined }: Prop
                     );
                   })}
                 </ul>
-                <div className="mt-1 text-[10px] text-secondary/70 font-mono">
-                  + pushes toward ESI {result.model_esi_level ?? result.esi_level} · − pushes away
+                <div className="mt-1 text-[13px] text-text-muted tabular-nums">
+                  Plus pushes toward {result.model_esi_level ?? result.esi_level}, minus pushes away.
                 </div>
               </div>
             );
           })()}
 
-          {hasModel && <details className="group rounded-lg bg-surface-low/50 p-3">
-            <summary className="cursor-pointer list-none flex items-center gap-2 text-[11px] font-semibold text-primary uppercase tracking-wider">
+          {hasModel && <details className="well p-4">
+            <summary className="cursor-pointer list-none flex items-center gap-2 text-[13px] font-medium text-primary">
               <Info className="h-3 w-3" />
-              Model card · tap for the honest caveats
+              How this model was made, and where it falls short
             </summary>
-            <div className="mt-2.5 space-y-2 text-[11px] text-secondary leading-relaxed">
+            <div className="mt-2.5 space-y-2 text-xs leading-relaxed text-text-muted">
               <div>
                 <span className="font-semibold text-primary">Model:</span>{" "}
-                {result.source} · 5-fold LightGBM with split-conformal prediction
+                {result.source} , 5-fold LightGBM with split-conformal prediction
               </div>
               {result.model_metrics?.oof_qwk !== undefined && (
                 <div>
                   <span className="font-semibold text-primary">Synthetic-validation OOF:</span>{" "}
-                  QWK {result.model_metrics.oof_qwk?.toFixed(3)} · accuracy{" "}
+                  QWK {result.model_metrics.oof_qwk?.toFixed(3)}, accuracy{" "}
                   {(result.model_metrics.oof_accuracy || 0).toFixed(3)}
                 </div>
               )}
@@ -232,16 +224,17 @@ export function VitalsPanel({ hospitalId, patientId, existing, onRefined }: Prop
                 </div>
               )}
               {result.training_data_note && (
-                <div className="text-secondary/90 italic">{result.training_data_note}</div>
+                <div className="text-text-muted">{result.training_data_note}</div>
               )}
               <div>
                 <span className="font-semibold text-primary">Conformal q̂:</span>{" "}
-                {result.conformal_q_hat.toFixed(4)} · noise-perturbed calibration, 90% coverage
+                {result.conformal_q_hat.toFixed(4)}, noise-perturbed calibration, 90% coverage
               </div>
             </div>
           </details>}
         </div>
       )}
-    </div>
+      </div>
+    </Section>
   );
 }

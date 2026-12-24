@@ -40,17 +40,17 @@ from typing import Any
 # --------------------------------------------------------------------------
 RISK_TIERS: dict[str, dict[str, Any]] = {
     "tier_1_high": {
-        "label": "Tier 1 — High clinical risk",
+        "label": "Tier 1: High clinical risk",
         "definition": "Output can plausibly change an acute disposition or acuity decision; a silent error could delay time-critical care.",
         "oversight": "Mandatory human-in-the-loop, conformal uncertainty surfaced, monthly subgroup audit, model owner sign-off on every version.",
     },
     "tier_2_moderate": {
-        "label": "Tier 2 — Moderate clinical risk",
+        "label": "Tier 2: Moderate clinical risk",
         "definition": "Output informs documentation, coding, or non-acute planning; errors are recoverable and clinician-reviewed before any chart write.",
         "oversight": "Human-in-the-loop, quarterly subgroup audit, override-rate monitoring.",
     },
     "tier_3_low": {
-        "label": "Tier 3 — Low clinical risk",
+        "label": "Tier 3: Low clinical risk",
         "definition": "Output drives operational/administrative actions only; never gates clinical access or care.",
         "oversight": "Human-in-the-loop where patient-facing, semi-annual fairness review, no autonomous action.",
     },
@@ -64,13 +64,13 @@ BIAS_AUDIT_METHODOLOGY: dict[str, Any] = {
     "framework": "HTI-1 DSI fairness source attributes + four-fifths (80%) disparate-impact rule (EEOC Uniform Guidelines, applied as an equity heuristic, not a legal standard).",
     "protected_attributes": ["sex", "age_band", "race_ethnicity", "insurance_type"],
     "primary_metrics": {
-        "fnr": "False-negative rate — proportion of truly high-acuity / positive cases the model under-classified. The safety-critical metric for triage: a missed high-acuity patient is the worst failure.",
-        "fpr": "False-positive rate — proportion of truly low-acuity / negative cases the model over-classified. Drives over-triage, alert fatigue, and resource strain.",
+        "fnr": "False-negative rate: proportion of truly high-acuity / positive cases the model under-classified. The safety-critical metric for triage: a missed high-acuity patient is the worst failure.",
+        "fpr": "False-positive rate: proportion of truly low-acuity / negative cases the model over-classified. Drives over-triage, alert fatigue, and resource strain.",
         "selection_rate": "Proportion of a subgroup receiving the positive / high-acuity prediction, used for disparate-impact ratios.",
     },
     "disparate_impact": {
         "definition": "For each metric, ratio of the least-favored subgroup to the most-favored subgroup within a protected attribute.",
-        "fnr_ratio_convention": "min(FNR) / max(FNR) — a low ratio means one subgroup is missed far more often.",
+        "fnr_ratio_convention": "min(FNR) / max(FNR), a low ratio means one subgroup is missed far more often.",
         "flag_threshold": 0.80,
         "flag_rule": "Any disparate-impact ratio below 0.80 is flagged for mandatory model-owner review before the version may ship.",
     },
@@ -179,12 +179,12 @@ CARDS: dict[str, dict[str, Any]] = {
     "differential_diagnosis_v2": {
         "name": "Solace differential diagnosis engine",
         "version": "v2 (2026-05)",
-        "intended_use": "Decision support — ranked differential with conformal sets and red-flag surfacing. Never auto-acts.",
+        "intended_use": "Decision support: ranked differential with conformal sets and red-flag surfacing. Never auto-acts.",
         "intended_population": "Clinicians assessing undifferentiated US ED and primary-care presentations, all ages. Not intended for inpatient deterioration cohorts or for autonomous use without clinician review.",
         "intended_output": "A ranked differential diagnosis list with a conformal candidate set and a deterministic red-flag overlay. Output is advisory; the clinician owns the diagnostic decision.",
         "model_type": "Claude Sonnet 4.5 with two-stage prompting (structured fact extraction -> narrative + ranking); deterministic red-flag canon overlay.",
         "training_data": {
-            "source": "Anthropic Claude — see Anthropic's model card. Solace prompt + canon curated by US-licensed physicians.",
+            "source": "Anthropic Claude: see Anthropic's model card. Solace prompt + canon curated by US-licensed physicians.",
         },
         "data_provenance": {
             "origin": "Base reasoning from Anthropic Claude Sonnet 4.5 (training data per Anthropic's published model card; not controlled by Solace).",
@@ -225,10 +225,10 @@ CARDS: dict[str, dict[str, Any]] = {
         "version": "v1 (2026-05)",
         "intended_use": "Generate SOAP-style draft notes with Linked Evidence from a patient-clinician audio recording.",
         "intended_population": "English-speaking patient-clinician encounters in US ED and primary-care settings. Not intended for multi-party (>3 speaker) encounters or non-English audio at v1.",
-        "intended_output": "A SOAP-structured draft note with Linked Evidence spans tying each statement back to the transcript. Always a draft — never auto-submitted to the chart.",
+        "intended_output": "A SOAP-structured draft note with Linked Evidence spans tying each statement back to the transcript. Always a draft, never auto-submitted to the chart.",
         "model_type": "AWS HealthScribe diarized ASR + section summarization (BAA-covered); Claude refinement layer for style transfer; deterministic Linked Evidence span renderer.",
         "training_data": {
-            "source": "AWS HealthScribe — see AWS service card. Refinement prompts curated by US ED + primary-care physicians.",
+            "source": "AWS HealthScribe: see AWS service card. Refinement prompts curated by US ED + primary-care physicians.",
         },
         "data_provenance": {
             "origin": "ASR and section summarization from AWS HealthScribe (training data per AWS service card). Solace contributes refinement prompts and the Linked Evidence renderer.",
@@ -270,7 +270,7 @@ CARDS: dict[str, dict[str, Any]] = {
     "coding_assistant": {
         "name": "Solace E&M + ICD-10 + CPT suggestion",
         "version": "v1 (2026-05)",
-        "intended_use": "Decision support — top-3 code candidates per encounter; clinician selects.",
+        "intended_use": "Decision support: top-3 code candidates per encounter; clinician selects.",
         "intended_population": "US ambulatory and ED encounters being coded for billing. Not intended for inpatient DRG assignment or for autonomous claim submission.",
         "intended_output": "Top-3 E&M level, ICD-10, and CPT candidates per encounter, each with rationale. Clinician or coder selects the final codes.",
         "model_type": "LLM candidate generation (Claude Sonnet 4.5) with deterministic NCCI edit + MDM-rubric validators.",
@@ -295,7 +295,7 @@ CARDS: dict[str, dict[str, Any]] = {
         "synthetic_data_caveat": "No synthetic encounters used. Validators are deterministic rule engines derived from public CMS/AMA references, not model-generated.",
         "limitations": [
             "MA HCC capture needs longer-window data; v1 surfaces gaps but does not auto-recapture",
-            "Modifier-25 + 59 logic conservative — may underflag",
+            "Modifier-25 + 59 logic conservative: may underflag",
         ],
         "fairness": {
             "fnr_by_group_under_audit": True,
@@ -309,7 +309,7 @@ CARDS: dict[str, dict[str, Any]] = {
     "evidence_rag": {
         "name": "Solace evidence-grounded recommendation engine",
         "version": "v1 (2026-05)",
-        "intended_use": "Decision support — answer clinical questions using ONLY a curated open-evidence corpus (USPSTF, ACC/AHA, IDSA, CDC, NIH, ADA, GINA, GOLD, ACOG). Refuses to answer when evidence is insufficient.",
+        "intended_use": "Decision support: answer clinical questions using ONLY a curated open-evidence corpus (USPSTF, ACC/AHA, IDSA, CDC, NIH, ADA, GINA, GOLD, ACOG). Refuses to answer when evidence is insufficient.",
         "intended_population": "Clinicians seeking guideline-grounded answers to clinical questions. Not intended for specialist-depth domains (oncology regimens, complex surgery) not covered by the corpus.",
         "intended_output": "A synthesized answer in which every claim carries an inline citation to the curated corpus, or an explicit refusal when no sufficient evidence is retrieved.",
         "model_type": "Hybrid BM25-flavored retrieval over curated snippets + Claude Sonnet 4.5 synthesis with strict citation grounding.",
@@ -324,13 +324,13 @@ CARDS: dict[str, dict[str, Any]] = {
         "risk_tier": "tier_2_moderate",
         "monitoring_plan": {
             "cadence": "Quarterly review of corpus freshness and refusal-rate calibration (Tier 2).",
-            "drift_detection": "Citation-grounding spot checks — every sampled answer's claims re-verified against cited snippets.",
+            "drift_detection": "Citation-grounding spot checks: every sampled answer's claims re-verified against cited snippets.",
             "triggers": "Any detected uncited or unsupported claim triggers immediate prompt-grounding review.",
             "rollback": "Corpus and synthesis prompt versioned; prior version restorable.",
         },
         "synthetic_data_caveat": "No synthetic data. The corpus is real published guideline text; the engine has no parametric-memory fallback and will not generate uncited claims.",
         "limitations": [
-            "Starter corpus is intentionally narrow (10-25 snippets) — production swap is a vector index over the same sources.",
+            "Starter corpus is intentionally narrow (10-25 snippets): production swap is a vector index over the same sources.",
             "No specialty-specialist depth (oncology regimens, complex surgery) until partner content is licensed.",
         ],
         "fairness": {
@@ -346,13 +346,13 @@ CARDS: dict[str, dict[str, Any]] = {
     "early_warning_sepsis": {
         "name": "Solace sepsis early-warning + deterioration index",
         "version": "v1 (2026-05)",
-        "intended_use": "Decision support — surface sepsis risk and deterioration trajectory from vitals + labs with transparent per-feature attribution. Direct successor to Epic ESM family.",
+        "intended_use": "Decision support: surface sepsis risk and deterioration trajectory from vitals + labs with transparent per-feature attribution. Direct successor to Epic ESM family.",
         "intended_population": "Hospitalized and ED patients with recorded vital signs; all adult ages. v1 thresholds are adult-calibrated and not validated for pediatric early-warning.",
         "intended_output": "A sepsis early-warning score and a continuous deterioration index, each with transparent per-feature contribution. Surfaces to a clinician; never auto-pages or auto-escalates.",
         "model_type": "Deterministic MEWS + qSOFA hybrid with infection markers (sepsis EWS) and a Rothman-flavored continuous score (deterioration index).",
         "training_data": {"source": "Published MEWS / qSOFA / Rothman-style validation literature; no proprietary training set in v1."},
         "data_provenance": {
-            "origin": "v1 is rule-based — thresholds derived from published MEWS, qSOFA, and Rothman-style validation studies, not from a Solace training set.",
+            "origin": "v1 is rule-based: thresholds derived from published MEWS, qSOFA, and Rothman-style validation studies, not from a Solace training set.",
             "lineage": "Vitals + labs -> deterministic score computation -> per-feature attribution -> clinician-facing surface.",
             "consent_basis": "Operates on already-collected clinical observations; no separate data collection or training.",
             "time_range": "Score logic fixed at v1 release; v2 will train on hospital data with documented date ranges.",
@@ -369,7 +369,7 @@ CARDS: dict[str, dict[str, Any]] = {
             "triggers": "Sensitivity drop or subgroup disparate-impact ratio < 0.80 triggers threshold review.",
             "rollback": "Thresholds are versioned configuration; prior version restorable instantly.",
         },
-        "synthetic_data_caveat": "No synthetic data and no machine-learned model in v1 — the score is fully deterministic and inspectable. v2 (gradient-boosted on hospital data) will publish its own synthetic-data attestation.",
+        "synthetic_data_caveat": "No synthetic data and no machine-learned model in v1, the score is fully deterministic and inspectable. v2 (gradient-boosted on hospital data) will publish its own synthetic-data attestation.",
         "limitations": [
             "v1 is rule-based; v2 will be a calibrated gradient-boosted model trained on hospital data.",
             "Requires accurate vital-sign timestamps for trend features.",
@@ -387,28 +387,28 @@ CARDS: dict[str, dict[str, Any]] = {
     "hcc_capture": {
         "name": "Solace HCC capture for MA recapture",
         "version": "v1 (2026-05)",
-        "intended_use": "Decision support — surface previously documented HCCs needing annual recapture and suspect undocumented HCCs from prior notes.",
+        "intended_use": "Decision support: surface previously documented HCCs needing annual recapture and suspect undocumented HCCs from prior notes.",
         "intended_population": "Medicare Advantage panels under risk-adjusted contracts. Not intended for fee-for-service-only populations or for autonomous diagnosis attestation.",
         "intended_output": "A list of HCCs needing annual recapture and textually evidenced suspect HCCs, each requiring clinician MEAT-checklist confirmation before attestation.",
-        "model_type": "Deterministic ICD-10 → HCC mapping (CMS-HCC v28 subset) + Claude Sonnet 4.5 NLP suspecting from prior-note free text.",
+        "model_type": "Deterministic lookup in the full CMS-HCC V28 table for payment year 2026, plus fixed text rules that spot named conditions in prior notes. No language model.",
         "data_provenance": {
-            "origin": "Deterministic mapping from the public CMS-HCC v28 model; suspecting from prior-note text via Claude Sonnet 4.5.",
-            "lineage": "Prior notes + problem list -> ICD-10/HCC mapping + NLP suspecting -> MEAT-gated clinician review.",
+            "origin": "CMS 2026 Midyear/Final ICD-10 mappings and model software, downloaded from cms.gov.",
+            "lineage": "Prior notes + problem list -> ICD-10/HCC mapping + text rules -> MEAT-gated clinician review.",
             "consent_basis": "Operates on existing authorized chart documentation; no separate training data.",
             "time_range": "CMS-HCC v28 mapping; refreshed to current CMS model year.",
-            "known_gaps": "Suspecting requires explicit textual evidence; curated v28 subset, not the full table.",
+            "known_gaps": "Suspecting requires a condition to be named in a note, and only looks for 14 common ones.",
         },
         "risk_tier": "tier_2_moderate",
         "monitoring_plan": {
             "cadence": "Quarterly precision audit on suspect HCCs (Tier 2).",
             "drift_detection": "Tracks clinician confirmation rate on suspected HCCs as a precision proxy.",
-            "triggers": "Confirmation rate < 0.60 triggers suspecting-prompt review to curb false suspects.",
-            "rollback": "Mapping table and prompt versioned; prior version restorable.",
+            "triggers": "Confirmation rate < 0.60 triggers a review of the text rules to curb false suspects.",
+            "rollback": "Mapping table and text rules are versioned; prior version restorable.",
         },
-        "synthetic_data_caveat": "No synthetic data. The HCC mapping is a deterministic public-table lookup; the NLP layer suspects only from real prior-note text and never fabricates a diagnosis.",
+        "synthetic_data_caveat": "No synthetic data. The HCC mapping is a deterministic public-table lookup; the text rules quote the sentence they matched and never add a diagnosis.",
         "limitations": [
-            "Suspecting requires explicit textual evidence — does not infer from labs or claims.",
-            "v28 mapping is a curated subset; full table swap is a config update.",
+            "Suspecting requires explicit textual evidence: does not infer from labs or claims.",
+            "The table is for payment year 2026 and has to be replaced each year.",
         ],
         "fairness": {
             "fnr_by_group_under_audit": False,
@@ -419,7 +419,7 @@ CARDS: dict[str, dict[str, Any]] = {
     "handoff_generator": {
         "name": "Solace I-PASS / SBAR handoff generator",
         "version": "v1 (2026-05)",
-        "intended_use": "Decision support — generate I-PASS sign-out and SBAR consult summaries from chart context. Adopts evidence-based handoff structure shown to cut handoff errors 30% (Starmer NEJM 2014).",
+        "intended_use": "Decision support: generate I-PASS sign-out and SBAR consult summaries from chart context. Adopts evidence-based handoff structure shown to cut handoff errors 30% (Starmer NEJM 2014).",
         "intended_population": "Clinicians performing shift sign-out or consult handoff in US inpatient and ED settings.",
         "intended_output": "A draft I-PASS sign-out or SBAR consult summary structured from chart context. The clinician edits and verifies before any handoff use.",
         "model_type": "Claude Sonnet 4.5 with structured prompts.",
@@ -467,7 +467,7 @@ CARDS: dict[str, dict[str, Any]] = {
         },
         "synthetic_data_caveat": "No synthetic data. The classifier is deliberately conservative, biasing toward keeping content rather than fabricated removal; loop tracking is fully deterministic.",
         "limitations": [
-            "Conservative bias — may keep ambiguous segments. Clinician can always view unredacted transcript.",
+            "Conservative bias: may keep ambiguous segments. Clinician can always view unredacted transcript.",
         ],
         "fairness": {
             "fnr_by_group_under_audit": False,
@@ -512,7 +512,7 @@ CARDS: dict[str, dict[str, Any]] = {
             "equity_note": "Literature shows ML no-show models may disadvantage Black patients via proxies; we exclude race and zip; v2 will publish disparate-impact tests before deployment.",
         },
         "governance": {
-            "intended_action": "Reminder cadence only — never used to deny scheduling",
+            "intended_action": "Reminder cadence only, never used to deny scheduling",
         },
     },
 }
@@ -578,7 +578,7 @@ def _apply_triage_provenance(card: dict[str, Any]) -> dict[str, Any]:
             "explanation": "Not asserted. No artifact loaded to read metrics from.",
         }
         enriched["synthetic_data_caveat"] = (
-            "Unknown in this environment — no artifact loaded. Do not treat the "
+            "Unknown in this environment, no artifact loaded. Do not treat the "
             "absence of a caveat as an assurance that training data was real."
         )
         return enriched
@@ -649,7 +649,7 @@ def _apply_triage_provenance(card: dict[str, Any]) -> dict[str, Any]:
         enriched["synthetic_data_caveat"] = (
             f"Training corpus is '{dataset}'. It is not recognised as a known "
             "synthetic corpus and its own metadata does not describe it as "
-            "synthetic. That is not an attestation that the data is real — "
+            "synthetic. That is not an attestation that the data is real: "
             "confirm provenance against the corpus itself before relying on it."
         )
     return enriched
@@ -785,7 +785,7 @@ def compute_subgroup_rates(counts: dict[str, dict[str, dict[str, int]]]) -> dict
             if flagged:
                 msg = (
                     f"{axis}: {metric} disparate-impact ratio {ratio} < {threshold} "
-                    f"(min '{lo_group}'={lo}, max '{hi_group}'={hi}) — "
+                    f"(min '{lo_group}'={lo}, max '{hi_group}'={hi}): "
                     f"mandatory model-owner review before ship."
                 )
                 axis_out["flags"].append(msg)

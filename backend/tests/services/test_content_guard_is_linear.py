@@ -23,6 +23,8 @@ The fix is to make the separator unambiguous — one character class, ``[\\s:=#]
 bounded — so there is exactly one way to match it. Same strings accepted, no
 backtracking.
 
+Timed in CPU time, so another program using the machine cannot fail them.
+
 These bounds are deliberately loose. The point is to catch a return to quadratic
 behaviour, not to police a few milliseconds on a shared CI box.
 """
@@ -36,9 +38,9 @@ from lib.content_guard import redact_pii, scan
 
 
 def _ms(text: str) -> float:
-    start = time.perf_counter()
+    start = time.process_time()
     redact_pii(text)
-    return (time.perf_counter() - start) * 1000
+    return (time.process_time() - start) * 1000
 
 
 def test_a_long_whitespace_run_is_not_quadratic():
@@ -70,9 +72,9 @@ def test_a_maximum_length_intake_transcript_is_fast():
 def test_the_full_scan_is_also_bounded():
     """redact_pii is the floor in lib.claude; scan is what the routers call. The
     rejection patterns have their own whitespace groups."""
-    start = time.perf_counter()
+    start = time.process_time()
     scan("DOB" + " " * 20_000 + "1", label="perf", source_ip=None, user_agent=None)
-    assert (time.perf_counter() - start) * 1000 < 400
+    assert (time.process_time() - start) * 1000 < 400
 
 
 # ── The separator change must not narrow what is matched ─────────────────────

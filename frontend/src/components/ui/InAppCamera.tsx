@@ -38,8 +38,8 @@ export function InAppCamera({ onCapture, onClose, label, aspectHint = "free" }: 
           await videoRef.current.play().catch(() => undefined);
         }
         setReady(true);
-      } catch (e: any) {
-        setError(e?.message || "Camera unavailable. Check browser permissions.");
+      } catch {
+        setError("The camera didn't open. Allow it in your browser, or upload a photo instead.");
       }
     })();
     return () => {
@@ -135,7 +135,7 @@ export function InAppCamera({ onCapture, onClose, label, aspectHint = "free" }: 
             <button
               type="button"
               onClick={pickFromGallery}
-              className="inline-flex items-center gap-2 bg-white text-black rounded-full px-5 py-2 text-sm font-semibold"
+              className="inline-flex items-center gap-2 bg-surface-lowest text-black rounded-full px-5 py-2 text-sm font-semibold"
             >
               <ImagePlus size={16} /> Upload a photo instead
             </button>
@@ -180,7 +180,7 @@ export function InAppCamera({ onCapture, onClose, label, aspectHint = "free" }: 
         <button
           onClick={capture}
           disabled={!ready || !!error}
-          className="w-20 h-20 rounded-full bg-white ring-4 ring-white/40 disabled:opacity-40 active:scale-95 transition-transform flex items-center justify-center"
+          className="w-20 h-20 rounded-full bg-surface-lowest ring-4 ring-white/40 disabled:opacity-40 active:scale-95 transition-transform flex items-center justify-center"
           aria-label="Capture"
         >
           <Camera size={28} className="text-black" />

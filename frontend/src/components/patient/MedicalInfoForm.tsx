@@ -1,5 +1,6 @@
 import { Chip } from "../ui/Chip";
 import { t } from "../../lib/i18n";
+import { choice, usePatientWords } from "../../lib/patient-words";
 import type { MedicalInfo, Sex } from "../../types";
 
 type Props = {
@@ -41,6 +42,7 @@ const SEVERITY_ORDER: Array<"mild" | "moderate" | "anaphylaxis"> = ["mild", "mod
 
 export function MedicalInfoForm({ value, onChange, language = "en" }: Props) {
   const lang = language;
+  const words = usePatientWords(language);
   const toggle = (key: "allergies" | "medications" | "conditions", item: string) => {
     const list = value[key];
     let next: string[];
@@ -87,9 +89,9 @@ export function MedicalInfoForm({ value, onChange, language = "en" }: Props) {
   const nonNoneAllergies = value.allergies.filter((a) => a !== "None");
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-8">
       <div>
-        <label className="text-sm font-semibold block mb-2" htmlFor="age">
+        <label className="mb-2.5 block text-[19px] font-medium tracking-editorial" htmlFor="age">
           {t("form_age", lang)}
         </label>
         <input
@@ -101,13 +103,13 @@ export function MedicalInfoForm({ value, onChange, language = "en" }: Props) {
           value={value.age ?? ""}
           onChange={(e) => onChange({ ...value, age: e.target.value ? Number(e.target.value) : null })}
           placeholder={t("form_age_placeholder", lang)}
-          className="w-full h-12 px-4 rounded-md bg-surface-lowest shadow-soft ring-1 ring-line focus:ring-primary focus:ring-2 text-lg outline-none transition-all"
+          className="field field-lg w-full"
         />
       </div>
 
       <div>
-        <div className="text-sm font-semibold mb-2">{t("form_sex", lang)}</div>
-        <div className="flex gap-2">
+        <div className="mb-2.5 text-[19px] font-medium tracking-editorial">{t("form_sex", lang)}</div>
+        <div className="flex flex-wrap gap-2">
           {(["male", "female", "other"] as Sex[]).map((s) => (
             <Chip
               key={s}
@@ -128,8 +130,8 @@ export function MedicalInfoForm({ value, onChange, language = "en" }: Props) {
 
       {showPregnancy && (
         <div>
-          <div className="text-sm font-semibold mb-2">{t("form_pregnant", lang)}</div>
-          <div className="flex gap-2">
+          <div className="mb-2.5 text-[19px] font-medium tracking-editorial">{t("form_pregnant", lang)}</div>
+          <div className="flex flex-wrap gap-2">
             <Chip label={t("form_yes", lang)} selected={value.pregnant === true} onToggle={() => onChange({ ...value, pregnant: true })} />
             <Chip
               label={t("form_no", lang)}
@@ -141,8 +143,8 @@ export function MedicalInfoForm({ value, onChange, language = "en" }: Props) {
       )}
 
       {showGestational && (
-        <div className="border-l-2 border-primary-fixed pl-4">
-          <label className="text-sm font-semibold block mb-2" htmlFor="gest">
+        <div className="well -mt-3 p-4">
+          <label className="mb-2.5 block text-[19px] font-medium tracking-editorial" htmlFor="gest">
             {t("form_gestational_label", lang)}
           </label>
           <input
@@ -156,28 +158,26 @@ export function MedicalInfoForm({ value, onChange, language = "en" }: Props) {
               onChange({ ...value, gestational_weeks: e.target.value ? Number(e.target.value) : null })
             }
             placeholder="24"
-            className="w-32 h-11 px-3 rounded-md bg-surface-lowest shadow-soft ring-1 ring-line focus:ring-primary focus:ring-2 text-base outline-none transition-all"
+            className="field field-lg w-32"
           />
         </div>
       )}
 
-      {/* Allergies + per-allergy severity follow-up.
-          Chip values stay canonical English (the backend triage engine is English-trained),
-          but the section label + severity labels localize. */}
+      {/* Allergies, and how bad each one gets */}
       <div>
-        <div className="text-sm font-semibold mb-2">{t("form_allergies", lang)}</div>
+        <div className="mb-2.5 text-[19px] font-medium tracking-editorial">{t("form_allergies", lang)}</div>
         <div className="flex flex-wrap gap-2">
           {ALLERGY_OPTIONS.map((opt) => (
-            <Chip key={opt} label={opt} selected={value.allergies.includes(opt)} onToggle={() => toggle("allergies", opt)} />
+            <Chip key={opt} label={choice(words, opt)} selected={value.allergies.includes(opt)} onToggle={() => toggle("allergies", opt)} />
           ))}
         </div>
         {nonNoneAllergies.length > 0 && (
-          <div className="mt-3 flex flex-col gap-2 border-l-2 border-primary-fixed pl-4">
-            <div className="text-xs text-text-muted tracking-wide">{t("form_severity_per_allergy", lang)}</div>
+          <div className="mt-3 flex flex-col gap-2 well p-4">
+            <div className="text-[15px] text-text-muted">{t("form_severity_per_allergy", lang)}</div>
             {nonNoneAllergies.map((a) => (
               <div key={a} className="flex items-center justify-between gap-2 flex-wrap">
-                <span className="text-sm font-medium">{a}</span>
-                <div className="flex gap-1.5">
+                <span className="text-[17px] font-medium">{choice(words, a)}</span>
+                <div className="flex flex-wrap gap-1.5">
                   {SEVERITY_ORDER.map((sev) => (
                     <Chip
                       key={sev}
@@ -200,25 +200,25 @@ export function MedicalInfoForm({ value, onChange, language = "en" }: Props) {
 
       {/* Medications + blood thinner follow-up */}
       <div>
-        <div className="text-sm font-semibold mb-2">{t("form_medications", lang)}</div>
+        <div className="mb-2.5 text-[19px] font-medium tracking-editorial">{t("form_medications", lang)}</div>
         <div className="flex flex-wrap gap-2">
           {MEDICATION_OPTIONS.map((opt) => (
             <Chip
               key={opt}
-              label={opt}
+              label={choice(words, opt)}
               selected={value.medications.includes(opt)}
               onToggle={() => toggle("medications", opt)}
             />
           ))}
         </div>
         {onBloodThinner && (
-          <div className="mt-3 border-l-2 border-primary-fixed pl-4">
-            <div className="text-xs text-text-muted tracking-wide mb-2">{t("form_blood_thinner_which", lang)}</div>
+          <div className="mt-3 well p-4">
+            <div className="text-[15px] text-text-muted mb-2">{t("form_blood_thinner_which", lang)}</div>
             <div className="flex flex-wrap gap-2">
               {BLOOD_THINNERS.map((bt) => (
                 <Chip
                   key={bt}
-                  label={bt}
+                  label={bt === "Other" ? t("form_other", lang) : choice(words, bt)}
                   selected={value.blood_thinner_name === bt}
                   onToggle={() =>
                     onChange({ ...value, blood_thinner_name: value.blood_thinner_name === bt ? null : bt })
@@ -232,12 +232,12 @@ export function MedicalInfoForm({ value, onChange, language = "en" }: Props) {
 
       {/* Conditions + condition-specific follow-ups */}
       <div>
-        <div className="text-sm font-semibold mb-2">{t("form_conditions", lang)}</div>
+        <div className="mb-2.5 text-[19px] font-medium tracking-editorial">{t("form_conditions", lang)}</div>
         <div className="flex flex-wrap gap-2">
           {CONDITION_OPTIONS.map((opt) => (
             <Chip
               key={opt}
-              label={opt}
+              label={choice(words, opt)}
               selected={value.conditions.includes(opt)}
               onToggle={() => toggle("conditions", opt)}
             />
@@ -245,9 +245,9 @@ export function MedicalInfoForm({ value, onChange, language = "en" }: Props) {
         </div>
 
         {hasDiabetes && (
-          <div className="mt-3 border-l-2 border-primary-fixed pl-4">
-            <div className="text-xs text-text-muted tracking-wide mb-2">{t("form_diabetes_type", lang)}</div>
-            <div className="flex gap-2">
+          <div className="mt-3 well p-4">
+            <div className="text-[15px] text-text-muted mb-2">{t("form_diabetes_type", lang)}</div>
+            <div className="flex flex-wrap gap-2">
               {(["type1", "type2", "gestational"] as const).map((dt) => (
                 <Chip
                   key={dt}
@@ -266,13 +266,13 @@ export function MedicalInfoForm({ value, onChange, language = "en" }: Props) {
         )}
 
         {hasHeartFailure && (
-          <div className="mt-3 border-l-2 border-primary-fixed pl-4">
-            <div className="text-xs text-text-muted tracking-wide mb-2">{t("form_nyha_class", lang)}</div>
-            <div className="flex gap-2">
+          <div className="mt-3 well p-4">
+            <div className="text-[15px] text-text-muted mb-2">{t("form_nyha_class", lang)}</div>
+            <div className="flex flex-wrap gap-2">
               {(["I", "II", "III", "IV"] as const).map((c) => (
                 <Chip
                   key={c}
-                  label={`Class ${c}`}
+                  label={c}
                   selected={value.heart_failure_class === c}
                   onToggle={() =>
                     onChange({ ...value, heart_failure_class: value.heart_failure_class === c ? null : c })
@@ -286,8 +286,8 @@ export function MedicalInfoForm({ value, onChange, language = "en" }: Props) {
 
       {/* Smoking — simple boolean, high clinical signal */}
       <div>
-        <div className="text-sm font-semibold mb-2">{t("form_smoke", lang)}</div>
-        <div className="flex gap-2">
+        <div className="mb-2.5 text-[19px] font-medium tracking-editorial">{t("form_smoke", lang)}</div>
+        <div className="flex flex-wrap gap-2">
           <Chip label={t("form_yes", lang)} selected={value.smoker === true} onToggle={() => onChange({ ...value, smoker: true })} />
           <Chip
             label={t("form_no", lang)}

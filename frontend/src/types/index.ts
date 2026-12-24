@@ -92,6 +92,9 @@ export type InsuranceFields = {
   phone: string | null;
 };
 
+/** Which suggested orders a clinician picked, and who did. */
+export type ChosenOrders = { orders: string[]; by: string; at: string };
+
 export type Prescription = {
   prescription_id: string;
   patient_id: string;
@@ -186,7 +189,8 @@ export type RefinedTriage = {
 export type DifferentialEntry = {
   diagnosis: string;
   icd10: string;
-  likelihood: "high" | "moderate" | "low";
+  /** "unranked" is a fixed safety list, not a guess at how likely it is. */
+  likelihood: "high" | "moderate" | "low" | "unranked";
   rule_in: string[];
   rule_out: string[];
   must_not_miss: boolean;
@@ -233,6 +237,7 @@ export type PatientDetail = PatientSummary & {
   clinical_scribe_note: string;
   differential: DifferentialEntry[];
   workup_orders: WorkupOrders;
+  chosen_orders?: ChosenOrders | null;
   disposition: Disposition;
   notes: ClinicianNote[];
   patient_education: PatientEducation | null;
@@ -248,10 +253,16 @@ export type PatientDetail = PatientSummary & {
   refined_model_confidence?: number | null;
   refined_reasons?: string | null;
   measured_vitals?: string | null;
+  /** This patient's id in the hospital's own record system, once a clinician links it. */
+  ehr_fhir_id?: string | null;
+  /** Which record system that id belongs to. Ids repeat from one hospital to the next. */
+  ehr_home?: string | null;
 };
 
 export type PublicPatient = {
   patient_id: string;
+  language: string;
+  esi_level: 1 | 2 | 3 | 4 | 5;
   patient_explanation: string;
   comfort_protocol: ComfortAction[];
   audio_url: string | null;

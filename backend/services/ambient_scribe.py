@@ -44,8 +44,10 @@ import time
 import uuid
 from typing import Any
 
+from db import shared_store
 from lib import claude, content_guard
 from lib.config import settings
+from services import scribe_draft
 
 log = logging.getLogger(__name__)
 
@@ -280,9 +282,6 @@ def synthesize_from_transcript(
     ``specialty`` / ``source_ip`` / ``user_agent`` are keyword-only and optional,
     so existing single-arg callers keep working unchanged.
     """
-    if not claude.available():
-        return {"sections": [], "transcript_segments": [], "error": "anthropic_api_key not configured"}
-
     safe, cleaned, findings = content_guard.scan(
         transcript, label="ambient_scribe", source_ip=source_ip, user_agent=user_agent
     )
@@ -291,6 +290,8 @@ def synthesize_from_transcript(
         return {"sections": [], "transcript_segments": [], "error": "content_guard_blocked", "findings": findings}
 
     spec = _resolve_specialty(specialty)
+    if not claude.available():
+        return _finalize_structured(scribe_draft.draft(cleaned), specialty=spec)
     system = _SYNTH_SYSTEM + "\n\n" + _SPECIALTY_GUIDANCE.get(spec, "")
     user = (
         f'Transcript:\n"""\n{cleaned[:14000]}\n"""\n\n'
@@ -586,72 +587,71 @@ def regenerate_section(
 
 # ---- Pause / resume: chunked recording sessions ----------------------------------
 # A long encounter is recorded in pieces. The clinician can pause (stop sending
-# chunks) and resume (send more) without losing prior audio. State is held in a
-# process-local dict in dev mode; in AWS mode the router persists via db.storage
-# and passes the accumulated transcript back in — see wiring notes.
-_SESSIONS: dict[str, dict[str, Any]] = {}
+# chunks) and resume (send more) without losing prior audio. Sessions live in the
+# shared store and belong to one hospital: the next chunk may reach a different copy
+# of the server, and a transcript is as private as the chart it becomes.
+_SESSION_KIND = "scribe_session"
+_SESSION_SECONDS = 24 * 3600
 
 
-def start_session(*, specialty: str | None = None, session_id: str | None = None) -> dict[str, Any]:
+def _session(session_id: str, hospital_id: str) -> dict[str, Any] | None:
+    sess = shared_store.get(_SESSION_KIND, session_id)
+    return sess if sess and sess.get("hospital_id") == hospital_id else None
+
+
+def _save_session(sess: dict[str, Any], status: str) -> dict[str, Any]:
+    sess["status"] = status
+    sess["updated_ms"] = int(time.time() * 1000)
+    shared_store.put(_SESSION_KIND, sess["session_id"], sess, ttl=_SESSION_SECONDS)
+    return {"session_id": sess["session_id"], "status": status, "chunk_count": len(sess["chunks"])}
+
+
+def _unknown(session_id: str) -> dict[str, Any]:
+    return {"status": "unknown_session", "session_id": session_id}
+
+
+def start_session(*, hospital_id: str, specialty: str | None = None) -> dict[str, Any]:
     """Open a chunked-recording session. Returns ``{session_id, specialty, status}``."""
-    sid = session_id or f"scribe-sess-{uuid.uuid4().hex[:12]}"
-    _SESSIONS[sid] = {
-        "session_id": sid,
+    sess = {
+        "session_id": f"scribe-sess-{uuid.uuid4().hex[:12]}",
+        "hospital_id": hospital_id,
         "specialty": _resolve_specialty(specialty),
         "chunks": [],
-        "status": "recording",
         "created_ms": int(time.time() * 1000),
-        "updated_ms": int(time.time() * 1000),
     }
-    return {"session_id": sid, "specialty": _SESSIONS[sid]["specialty"], "status": "recording"}
+    return {**_save_session(sess, "recording"), "specialty": sess["specialty"]}
 
 
-def append_transcript_chunk(session_id: str, chunk: str) -> dict[str, Any]:
-    """Append a transcript chunk to an in-progress session. No model call here —
+def append_transcript_chunk(session_id: str, chunk: str, *, hospital_id: str) -> dict[str, Any]:
+    """Append a transcript chunk to an in-progress session. No model call here:
     chunks just accumulate so the clinician can pause/resume freely."""
-    sess = _SESSIONS.get(session_id)
+    sess = _session(session_id, hospital_id)
     if sess is None:
-        return {"status": "unknown_session", "session_id": session_id}
+        return _unknown(session_id)
     if chunk and chunk.strip():
         sess["chunks"].append(chunk.strip())
-    sess["updated_ms"] = int(time.time() * 1000)
-    sess["status"] = "recording"
-    return {"session_id": session_id, "status": "recording", "chunk_count": len(sess["chunks"])}
+    return _save_session(sess, "recording")
 
 
-def pause_session(session_id: str) -> dict[str, Any]:
+def pause_session(session_id: str, *, hospital_id: str) -> dict[str, Any]:
     """Mark a session paused. Audio/transcript captured so far is retained."""
-    sess = _SESSIONS.get(session_id)
-    if sess is None:
-        return {"status": "unknown_session", "session_id": session_id}
-    sess["status"] = "paused"
-    sess["updated_ms"] = int(time.time() * 1000)
-    return {"session_id": session_id, "status": "paused", "chunk_count": len(sess["chunks"])}
+    sess = _session(session_id, hospital_id)
+    return _save_session(sess, "paused") if sess else _unknown(session_id)
 
 
-def resume_session(session_id: str) -> dict[str, Any]:
+def resume_session(session_id: str, *, hospital_id: str) -> dict[str, Any]:
     """Resume a paused session so further chunks can be appended."""
-    sess = _SESSIONS.get(session_id)
-    if sess is None:
-        return {"status": "unknown_session", "session_id": session_id}
-    sess["status"] = "recording"
-    sess["updated_ms"] = int(time.time() * 1000)
-    return {"session_id": session_id, "status": "recording", "chunk_count": len(sess["chunks"])}
-
-
-def session_transcript(session_id: str) -> str:
-    """Return the concatenated transcript accumulated for a session."""
-    sess = _SESSIONS.get(session_id)
-    return "\n".join(sess["chunks"]) if sess else ""
+    sess = _session(session_id, hospital_id)
+    return _save_session(sess, "recording") if sess else _unknown(session_id)
 
 
 def finalize_session(
-    session_id: str, *, source_ip: str | None = None, user_agent: str | None = None,
-    refine_note: bool = True,
+    session_id: str, *, hospital_id: str, source_ip: str | None = None,
+    user_agent: str | None = None, refine_note: bool = True,
 ) -> dict[str, Any]:
     """Close a chunked session: synthesize the full note from all chunks in one
     pass. Marks the session ``finalized`` and returns the structured note."""
-    sess = _SESSIONS.get(session_id)
+    sess = _session(session_id, hospital_id)
     if sess is None:
         return {"sections": [], "transcript_segments": [], "error": "unknown_session"}
     transcript = "\n".join(sess["chunks"])
@@ -662,13 +662,18 @@ def finalize_session(
     )
     if refine_note and structured.get("sections"):
         structured = refine(structured)
-    sess["status"] = "finalized"
-    sess["updated_ms"] = int(time.time() * 1000)
+    _save_session(sess, "finalized")
     structured["session_id"] = session_id
     return structured
 
 
 # ---- Convenience: render to plain SOAP text --------------------------------------
+def _label(name: str) -> str:
+    """HPI and ROS stay in capitals. Everything else reads as a heading."""
+    words = name.replace("_", " ")
+    return words.upper() if words.upper() in {"HPI", "ROS", "PMH", "MDM"} else words.capitalize()
+
+
 def to_soap_text(structured: dict[str, Any]) -> str:
     """Render the structured note to plain SOAP text, ordered for its specialty."""
     order = _section_order(structured.get("specialty"))
@@ -678,8 +683,7 @@ def to_soap_text(structured: dict[str, Any]) -> str:
         sec = by_name.get(name)
         if not sec:
             continue
-        label = name.replace("_", " ").title()
-        lines.append(f"{label}:")
+        lines.append(f"{_label(name)}:")
         for entry in sec.get("summary", []):
             lines.append(f"  - {entry.get('text', '')}")
         lines.append("")
@@ -687,7 +691,7 @@ def to_soap_text(structured: dict[str, Any]) -> str:
     for name, sec in by_name.items():
         if name in order:
             continue
-        lines.append(f"{name.replace('_', ' ').title()}:")
+        lines.append(f"{_label(name)}:")
         for entry in sec.get("summary", []):
             lines.append(f"  - {entry.get('text', '')}")
         lines.append("")

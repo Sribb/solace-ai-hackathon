@@ -350,7 +350,7 @@ def _write_via_fhir_writer(
     mod = _try_import("services.fhir_writer")
     if mod is None:
         raise EhrGatewayError(
-            "fhir_writer unavailable — cannot complete EHR write",
+            "fhir_writer unavailable: cannot complete EHR write",
             vendor=vendor or "mock",
             resource_type=resource.get("resourceType"),
         )
@@ -359,6 +359,11 @@ def _write_via_fhir_writer(
         fhir_base_url=ehr_config.get("base_url") or None,
         access_token=ehr_config.get("access_token") or None,
     )
+    if ehr_config.get("base_url") and result.get("stored") == "mock":
+        raise EhrGatewayError(
+            "the record system did not accept it", vendor=vendor or "fhir",
+            resource_type=resource.get("resourceType"),
+        )
     return dict(result, vendor=vendor or "mock")
 
 
@@ -377,7 +382,7 @@ def _write_via_hl7v2(
     mod = _try_import("services.hl7_v2")
     if mod is None:
         raise EhrGatewayError(
-            "hl7_v2 unavailable — cannot complete HL7 v2 write",
+            "hl7_v2 unavailable: cannot complete HL7 v2 write",
             vendor="hl7v2",
             resource_type=resource.get("resourceType"),
         )

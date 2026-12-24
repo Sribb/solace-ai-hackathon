@@ -5,48 +5,21 @@ import {
   listPrescriptions,
   suggestPrescriptions,
 } from "../../lib/api";
-import type { MedicalInfo, Prescription, PrescriptionSuggestion } from "../../types";
+import type { Prescription, PrescriptionSuggestion } from "../../types";
+import { errorText } from "../../lib/errors";
+import { ErrorNote, Section } from "../ui/kit";
 
 type Props = {
   hospitalId: string;
   patientId: string;
-  medicalInfo?: MedicalInfo | null;
 };
 
-// Lightweight client-side cross-check: flag if the suggested drug name (or generic
-// keyword) collides with a documented allergy or current medication. The Claude
-// suggester also checks this server-side, but a second client gate is cheap insurance —
-// the clinician sees a red badge before they tap Accept.
-function checkInteractions(
-  drug: string,
-  info: MedicalInfo | null | undefined,
-): { allergy?: string; med?: string } {
-  if (!info || !drug) return {};
-  const norm = drug.toLowerCase();
-  const allergies = (info.allergies || []).map((a) => a.toLowerCase()).filter(Boolean);
-  const meds = (info.medications || []).map((m) => m.toLowerCase()).filter(Boolean);
-  const allergyHit = allergies.find(
-    (a) => a !== "none" && (norm.includes(a) || a.includes(norm) || _classMatch(norm, a)),
-  );
-  const medHit = meds.find(
-    (m) => m !== "none" && (norm.includes(m) || m.includes(norm) || _classMatch(norm, m)),
-  );
-  return { allergy: allergyHit, med: medHit };
-}
+type DrugWarning = { severity: string; text: string };
 
-// Cheap class-match. Real EHRs use RxNorm/SNOMED; this catches the common ED cases.
-const _CLASS_GROUPS: Record<string, string[]> = {
-  nsaid: ["ibuprofen", "naproxen", "ketorolac", "aspirin", "diclofenac"],
-  opioid: ["morphine", "oxycodone", "hydrocodone", "fentanyl", "tramadol", "codeine"],
-  betalactam: ["penicillin", "amoxicillin", "ampicillin", "cephalexin", "ceftriaxone"],
-  anticoag: ["warfarin", "apixaban", "rivaroxaban", "heparin", "enoxaparin"],
-};
-
-function _classMatch(a: string, b: string): boolean {
-  for (const group of Object.values(_CLASS_GROUPS)) {
-    if (group.some((d) => a.includes(d)) && group.some((d) => b.includes(d))) return true;
-  }
-  return false;
+/** The server refuses a drug that clashes with the chart until someone has read why. */
+function warningsIn(e: unknown): DrugWarning[] | null {
+  const detail = (e as { response?: { data?: { detail?: { code?: string; warnings?: DrugWarning[] } } } }).response?.data?.detail;
+  return detail?.code === "drug_warnings" ? (detail.warnings ?? []) : null;
 }
 
 const EMPTY_MANUAL: PrescriptionSuggestion = {
@@ -59,7 +32,7 @@ const EMPTY_MANUAL: PrescriptionSuggestion = {
   cautions: "",
 };
 
-export function PrescriptionPanel({ hospitalId, patientId, medicalInfo }: Props) {
+export function PrescriptionPanel({ hospitalId, patientId }: Props) {
   const [items, setItems] = useState<Prescription[]>([]);
   const [loading, setLoading] = useState(true);
   const [suggestions, setSuggestions] = useState<PrescriptionSuggestion[]>([]);
@@ -67,13 +40,16 @@ export function PrescriptionPanel({ hospitalId, patientId, medicalInfo }: Props)
   const [manualOpen, setManualOpen] = useState(false);
   const [manualDraft, setManualDraft] = useState<PrescriptionSuggestion>(EMPTY_MANUAL);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [suggestNote, setSuggestNote] = useState("");
+  /** A drug the server stopped, waiting for the clinician to read why. */
+  const [stopped, setStopped] = useState<{ draft: PrescriptionSuggestion; source: Prescription["source"]; warnings: DrugWarning[] } | null>(null);
 
   async function refresh() {
     try {
-      const list = await listPrescriptions(hospitalId, patientId);
-      setItems(list);
-    } catch {
-      // swallow
+      setItems(await listPrescriptions(hospitalId, patientId));
+    } catch (e) {
+      setError(errorText(e, "We couldn't load the prescriptions."));
     } finally {
       setLoading(false);
     }
@@ -87,70 +63,68 @@ export function PrescriptionPanel({ hospitalId, patientId, medicalInfo }: Props)
 
   async function fetchSuggestions() {
     setSuggestBusy(true);
+    setError(null);
+    setSuggestNote("");
     try {
-      const s = await suggestPrescriptions(hospitalId, patientId);
-      setSuggestions(s);
+      const found = await suggestPrescriptions(hospitalId, patientId);
+      setSuggestions(found);
+      if (found.length === 0) setSuggestNote("No suggestions for this patient. The AI may not be connected, or it found nothing safe to suggest. You can write one yourself.");
+    } catch (e) {
+      setError(errorText(e, "We couldn't get suggestions."));
     } finally {
       setSuggestBusy(false);
     }
   }
 
-  async function accept(s: PrescriptionSuggestion) {
+  async function prescribe(draft: PrescriptionSuggestion, source: Prescription["source"], warningsRead = false) {
+    if (!draft.drug.trim()) return;
     setSaving(true);
+    setError(null);
+    setStopped(null);
     try {
-      await createPrescription(hospitalId, patientId, { ...s, source: "ai_suggested_accepted" });
-      setSuggestions((prev) => prev.filter((x) => x !== s));
+      await createPrescription(hospitalId, patientId, { ...draft, source, warnings_read: warningsRead });
+      if (source === "manual") {
+        setManualDraft(EMPTY_MANUAL);
+        setManualOpen(false);
+      } else {
+        setSuggestions((prev) => prev.filter((x) => x !== draft));
+      }
       await refresh();
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function saveManual() {
-    if (!manualDraft.drug.trim()) return;
-    setSaving(true);
-    try {
-      await createPrescription(hospitalId, patientId, { ...manualDraft, source: "manual" });
-      setManualDraft(EMPTY_MANUAL);
-      setManualOpen(false);
-      await refresh();
+    } catch (e) {
+      const warnings = warningsIn(e);
+      if (warnings) setStopped({ draft, source, warnings });
+      else setError(errorText(e, "We couldn't save that prescription."));
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <section>
-      <div className="flex items-center justify-between mb-2">
-        <div className="text-[11px] uppercase tracking-[0.14em] text-text-muted font-semibold">
-          Prescriptions
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={fetchSuggestions}
-            disabled={suggestBusy}
-            className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:text-primary-hover disabled:opacity-50"
-          >
-            {suggestBusy ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-            AI suggest
+    <Section
+      title="Prescriptions"
+      aside={
+        <div className="flex gap-1">
+          <button type="button" onClick={fetchSuggestions} disabled={suggestBusy} className="btn btn-quiet btn-sm">
+            {suggestBusy ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Sparkles size={14} aria-hidden />}
+            Suggest
           </button>
-          <button
-            type="button"
-            onClick={() => setManualOpen((o) => !o)}
-            className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:text-primary-hover"
-          >
-            <Plus size={14} /> New
+          <button type="button" onClick={() => setManualOpen((o) => !o)} className="btn btn-quiet btn-sm">
+            <Plus size={14} aria-hidden /> Write one
           </button>
         </div>
-      </div>
-
+      }
+    >
+      {error && <ErrorNote onDismiss={() => setError(null)}>{error}</ErrorNote>}
+      {suggestNote && (
+        <p role="status" className="well mb-3 p-4 text-[15px] text-text-muted">
+          {suggestNote}
+        </p>
+      )}
       {loading ? (
-        <div className="text-sm text-text-muted">Loading…</div>
-      ) : items.length === 0 && suggestions.length === 0 && !manualOpen ? (
-        <div className="text-sm text-text-muted bg-surface-low rounded-lg p-3">
-          None written yet. Use <span className="font-semibold">AI suggest</span> to see options, or{" "}
-          <span className="font-semibold">New</span> to write one manually.
+        <div className="text-sm text-text-muted">Loading</div>
+      ) : items.length === 0 && suggestions.length === 0 && !manualOpen && !suggestNote ? (
+        <div className="well p-4 text-[15px] text-text-muted">
+          Nothing written yet. Ask for suggestions, or write one yourself.
         </div>
       ) : null}
 
@@ -164,42 +138,29 @@ export function PrescriptionPanel({ hospitalId, patientId, medicalInfo }: Props)
 
       {suggestions.length > 0 && (
         <div className="mt-3 flex flex-col gap-2">
-          <div className="text-[11px] uppercase tracking-[0.14em] text-primary font-semibold">
-            AI suggestions — verify before prescribing
+          <div className="text-[13px] text-primary font-medium">
+            AI suggestions. Check each one before you prescribe it.
           </div>
           {suggestions.map((s, i) => {
-            const hits = checkInteractions(s.drug, medicalInfo);
             return (
-              <div key={i} className="bg-primary-fixed/40 rounded-lg p-3 flex flex-col gap-1.5">
+              <div key={i} className="rounded-xl bg-primary-fixed p-4 flex flex-col gap-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="font-bold tracking-editorial">
+                  <div className="text-[17px] font-medium tracking-editorial">
                     {s.drug} {s.dose && <span className="text-sm font-normal">{s.dose}</span>}
                   </div>
                   <button
                     type="button"
-                    onClick={() => accept(s)}
+                    onClick={() => prescribe(s, "ai_suggested_accepted")}
                     disabled={saving}
-                    className="inline-flex items-center gap-1 h-8 px-3 rounded-md bg-primary text-white text-xs font-medium"
+                    className="btn btn-primary btn-sm"
                   >
                     <Check size={14} /> Accept
                   </button>
                 </div>
-                <div className="text-xs font-mono text-text-muted">
-                  {[s.route, s.frequency, s.duration].filter(Boolean).join(" · ")}
+                <div className="text-xs tabular-nums text-text-muted">
+                  {[s.route, s.frequency, s.duration].filter(Boolean).join(", ")}
                 </div>
                 {s.indication && <div className="text-sm">{s.indication}</div>}
-                {hits.allergy && (
-                  <div className="text-xs text-error flex items-start gap-1 font-semibold">
-                    <ShieldAlert size={12} className="mt-0.5 shrink-0" />
-                    <span>Allergy match: {hits.allergy}</span>
-                  </div>
-                )}
-                {hits.med && (
-                  <div className="text-xs text-warning flex items-start gap-1 font-semibold">
-                    <ShieldAlert size={12} className="mt-0.5 shrink-0" />
-                    <span>Interaction with current med: {hits.med}</span>
-                  </div>
-                )}
                 {s.cautions && (
                   <div className="text-xs text-error flex items-start gap-1">
                     <AlertTriangle size={12} className="mt-0.5 shrink-0" />
@@ -212,26 +173,47 @@ export function PrescriptionPanel({ hospitalId, patientId, medicalInfo }: Props)
         </div>
       )}
 
+      {stopped && (
+        <div role="alert" className="mt-3 rounded-xl bg-error-container p-4">
+          <div className="flex items-center gap-2 text-[17px] font-medium text-error">
+            <ShieldAlert size={17} aria-hidden /> Check {stopped.draft.drug} before you prescribe it
+          </div>
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-[15px] leading-relaxed">
+            {stopped.warnings.map((w) => (
+              <li key={w.text}>{w.text}</li>
+            ))}
+          </ul>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" onClick={() => setStopped(null)} className="btn btn-primary btn-sm">
+              Don't prescribe it
+            </button>
+            <button type="button" disabled={saving} onClick={() => prescribe(stopped.draft, stopped.source, true)} className="btn btn-danger btn-sm">
+              I've read this, prescribe anyway
+            </button>
+          </div>
+        </div>
+      )}
+
       {manualOpen && (
-        <div className="mt-3 bg-surface-lowest rounded-lg p-3 shadow-soft flex flex-col gap-2">
+        <div className="panel mt-3 p-5 flex flex-col gap-2">
           <ManualField label="Drug" value={manualDraft.drug} onChange={(v) => setManualDraft({ ...manualDraft, drug: v })} />
           <div className="grid grid-cols-2 gap-2">
             <ManualField label="Dose" value={manualDraft.dose} onChange={(v) => setManualDraft({ ...manualDraft, dose: v })} />
-            <ManualField label="Route" value={manualDraft.route} onChange={(v) => setManualDraft({ ...manualDraft, route: v })} />
+            <ManualField label="How it is taken" value={manualDraft.route} onChange={(v) => setManualDraft({ ...manualDraft, route: v })} />
           </div>
           <div className="grid grid-cols-2 gap-2">
-            <ManualField label="Frequency" value={manualDraft.frequency} onChange={(v) => setManualDraft({ ...manualDraft, frequency: v })} />
-            <ManualField label="Duration" value={manualDraft.duration} onChange={(v) => setManualDraft({ ...manualDraft, duration: v })} />
+            <ManualField label="How often" value={manualDraft.frequency} onChange={(v) => setManualDraft({ ...manualDraft, frequency: v })} />
+            <ManualField label="For how long" value={manualDraft.duration} onChange={(v) => setManualDraft({ ...manualDraft, duration: v })} />
           </div>
-          <ManualField label="Indication" value={manualDraft.indication} onChange={(v) => setManualDraft({ ...manualDraft, indication: v })} />
+          <ManualField label="What it is for" value={manualDraft.indication} onChange={(v) => setManualDraft({ ...manualDraft, indication: v })} />
           <div className="flex gap-2 mt-1">
             <button
               type="button"
-              onClick={saveManual}
+              onClick={() => prescribe(manualDraft, "manual")}
               disabled={!manualDraft.drug.trim() || saving}
-              className="h-9 px-4 rounded-md bg-primary text-white text-sm font-medium disabled:opacity-50"
+              className="btn btn-primary"
             >
-              {saving ? <Loader2 size={14} className="animate-spin" /> : "Save Rx"}
+              {saving ? <Loader2 size={14} className="animate-spin" /> : "Save prescription"}
             </button>
             <button
               type="button"
@@ -239,28 +221,28 @@ export function PrescriptionPanel({ hospitalId, patientId, medicalInfo }: Props)
                 setManualOpen(false);
                 setManualDraft(EMPTY_MANUAL);
               }}
-              className="h-9 px-4 rounded-md text-sm text-text-muted"
+              className="btn btn-quiet"
             >
               Cancel
             </button>
           </div>
         </div>
       )}
-    </section>
+    </Section>
   );
 }
 
 function PrescriptionCard({ p }: { p: Prescription }) {
   return (
-    <div className="bg-surface-lowest rounded-lg p-3 shadow-soft">
+    <div className="panel p-4">
       <div className="flex items-center justify-between gap-2">
-        <div className="font-bold tracking-editorial">
+        <div className="text-[17px] font-medium tracking-editorial">
           {p.drug} {p.dose && <span className="text-sm font-normal">{p.dose}</span>}
         </div>
-        <span className="text-[10px] uppercase tracking-wider text-text-muted">{p.source.replace("_", " ")}</span>
+        <span className="text-[13px] text-text-muted">{p.source === "manual" ? "Written by hand" : "From a suggestion"}</span>
       </div>
-      <div className="text-xs font-mono text-text-muted">
-        {[p.route, p.frequency, p.duration].filter(Boolean).join(" · ")}
+      <div className="text-xs tabular-nums text-text-muted">
+        {[p.route, p.frequency, p.duration].filter(Boolean).join(", ")}
       </div>
       {p.indication && <div className="text-sm mt-1">{p.indication}</div>}
       {p.cautions && (
@@ -269,8 +251,8 @@ function PrescriptionCard({ p }: { p: Prescription }) {
           <span>{p.cautions}</span>
         </div>
       )}
-      <div className="text-[10px] text-text-muted mt-1">
-        by {p.prescribed_by} · {new Date(p.prescribed_at).toLocaleTimeString()}
+      <div className="text-xs text-text-muted mt-1">
+        {p.prescribed_by}, {new Date(p.prescribed_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
       </div>
     </div>
   );
@@ -286,14 +268,14 @@ function ManualField({
   onChange: (v: string) => void;
 }) {
   return (
-    <div>
-      <div className="text-[11px] uppercase tracking-[0.14em] text-text-muted mb-1">{label}</div>
+    <label className="block">
+      <span className="label mb-1.5 block">{label}</span>
       <input
         type="text"
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full h-10 px-3 rounded-md bg-surface-low ring-1 ring-line focus:ring-primary focus:ring-2 text-sm outline-none transition-all"
+        className="field w-full"
       />
-    </div>
+    </label>
   );
 }

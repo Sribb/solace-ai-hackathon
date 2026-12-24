@@ -1,15 +1,11 @@
-"""Inbox auto-draft replies + abnormal-result patient communication.
+"""First drafts of replies to patient messages, and the normal ranges for common labs.
 
-Two related surfaces:
-
-1. **Patient message reply draft** — given an inbound patient portal message + the
+**Patient message reply draft** — given an inbound patient portal message + the
    patient's chart context, produce a clinician-edit-then-send draft. Safety:
    never suggests specific dosing, escalates to clinician for red-flag content,
    refuses topics outside scope (legal, financial), uses 6th-grade language.
 
-2. **Abnormal lab/result reply** — same machinery but seeded with the abnormal
-   result and reference range. Includes plain-language explanation, the action
-   the clinician recommends, and clear next-step instructions.
+Messages about lab results are written by `result_tracking` and `followups`.
 
 Depth added in this revision:
 
@@ -28,7 +24,7 @@ Depth added in this revision:
   human-in-the-loop carve-out for clinical decision support, a licensed
   clinician must review and press send. There is no code path that flips it.
 
-Both surface a `requires_clinician_review` flag (always True) and a `red_flags`
+It returns a `requires_clinician_review` flag (always True) and a `red_flags`
 list for triage routing.
 """
 from __future__ import annotations
@@ -40,56 +36,16 @@ from typing import Any
 
 from lib import claude
 from lib.config import settings
+from services import message_safety
 
 log = logging.getLogger(__name__)
 
 _MODEL = settings.model_utility
 
-# Urgency ladder, lowest to highest. Index is used to take the max of the
-# rule-based floor and the model's assessment.
-_URGENCY_LADDER = ["routine", "same_day", "emergent", "crisis"]
-
-
-def _max_urgency(a: str, b: str) -> str:
-    ia = _URGENCY_LADDER.index(a) if a in _URGENCY_LADDER else 0
-    ib = _URGENCY_LADDER.index(b) if b in _URGENCY_LADDER else 0
-    return _URGENCY_LADDER[max(ia, ib)]
-
-
-# Red flags split by the urgency floor they impose. `crisis` red flags are
-# life-threatening or self-harm; `emergent` are urgent-but-not-immediate.
-_RED_FLAG_PATTERNS = [
-    (r"\bchest pain\b", "chest pain", "crisis"),
-    (r"\b(short(ness)? of breath|sob|trouble breathing)\b", "shortness of breath", "crisis"),
-    (r"\b(suicid|kill myself|hurt myself|end my life|don'?t want to live)\b", "suicidality", "crisis"),
-    (r"\b(stroke|face droop|slurred speech|one[ -]sided weakness)\b", "stroke symptoms", "crisis"),
-    (r"\b(heavy bleeding|hemorrhage|black stool|coffee[ -]ground)\b", "active bleeding", "crisis"),
-    (r"\b(passed out|fainted|syncope)\b", "syncope", "crisis"),
-    (r"\b(allerg.*reaction|throat (closing|swelling)|anaphylax)\b", "anaphylaxis", "crisis"),
-    (r"\bpregnan.*(bleed|severe pain)\b", "obstetric red flag", "crisis"),
-    (r"\b(can'?t (urinate|pee)|vomit.*blood)\b", "acute abdomen", "emergent"),
-    (r"\b(high fever|fever (over|above) 103|104)\b", "high fever", "emergent"),
-    (r"\b(worst headache|sudden.*headache)\b", "thunderclap headache", "emergent"),
-    (r"\b(severe pain|10[ /]?(out of )?10 pain|unbearable)\b", "severe uncontrolled pain", "emergent"),
-]
-
 
 def detect_red_flags(text: str) -> list[str]:
     """Backward-compatible: returns flat list of red-flag labels."""
-    return [f["label"] for f in _detect_red_flags_detailed(text)]
-
-
-def _detect_red_flags_detailed(text: str) -> list[dict[str, str]]:
-    t = (text or "").lower()
-    out: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for pat, label, floor in _RED_FLAG_PATTERNS:
-        if label in seen:
-            continue
-        if re.search(pat, t):
-            out.append({"label": label, "urgency_floor": floor})
-            seen.add(label)
-    return out
+    return [f["label"] for f in message_safety.red_flags_in(text)]
 
 
 # ---- Chart grounding -------------------------------------------------------------
@@ -231,7 +187,7 @@ def _build_send_envelope(
         "signature": f"Your care team at {hospital_name}",
         "auto_send_eligible": False,              # immutable: clinician must send
         "auto_send_block_reason": (
-            "FDA human-in-the-loop carve-out — a licensed clinician must review "
+            "FDA human-in-the-loop carve-out, a licensed clinician must review "
             "and send all patient-facing clinical communication."
         ),
         "delivery_urgency": urgency,
@@ -263,16 +219,15 @@ def draft_reply(
         "send_envelope": {... auto_send_eligible: False ...},
       }
     """
-    rf_detail = _detect_red_flags_detailed(inbound_message)
+    rf_detail = message_safety.red_flags_in(inbound_message)
     rf = [f["label"] for f in rf_detail]
     # Rule-based urgency floor: crisis if any crisis flag, else emergent, else routine.
-    rule_floor = "routine"
-    for f in rf_detail:
-        rule_floor = _max_urgency(rule_floor, f["urgency_floor"])
+    rule_floor = message_safety.urgency_of(rf_detail)
 
     if not claude.available():
         out: dict[str, Any] = {
-            "draft": "(AI not configured — please reply manually)",
+            "draft": message_safety.starter_reply(inbound_message, rule_floor, rf, hospital_name),
+            "ai_generated": False,
             "tone": "matter-of-fact",
             "urgency": rule_floor,
             "suggested_action": "escalate_now" if rf else "send_after_review",
@@ -297,13 +252,14 @@ def draft_reply(
             out = json.loads(text)
         except Exception as e:
             log.warning("inbox draft failed: %s", e)
-            out = {"draft": "(draft failed — please reply manually)", "tone": "matter-of-fact"}
+            out = {"draft": message_safety.starter_reply(inbound_message, rule_floor, rf, hospital_name),
+                   "ai_generated": False, "tone": "matter-of-fact"}
 
     # ---- Apply rule-based floors the model cannot override ----------------------
     out["red_flags"] = rf
     out["red_flag_detail"] = rf_detail
     out["requires_clinician_review"] = True            # immutable
-    out["urgency"] = _max_urgency(out.get("urgency", "routine"), rule_floor)
+    out["urgency"] = message_safety.max_urgency(out.get("urgency", "routine"), rule_floor)
     if rf and out.get("suggested_action") not in ("escalate_now", "call_patient"):
         out["suggested_action"] = "escalate_now"
     out.setdefault("suggested_action", "send_after_review")
@@ -372,69 +328,3 @@ def classify_lab(name: str, value: float) -> dict[str, Any]:
         "name": name, "value": value, "unit": ref["unit"], "lay_name": ref["lay"],
         "status": status, "ref_low": low, "ref_high": high,
     }
-
-
-_RESULT_DRAFT_SYSTEM = """You draft a plain-language explanation of a lab/imaging result for a patient. \
-6th-grade reading level. Empathetic, calm, no jargon. <= 120 words.
-
-Hard rules:
-- Critical results (e.g. potassium > 6 or < 3, A1c >= 9, hemoglobin < 7, WBC < 1) MUST instruct the patient to contact the office today or go to the ED if office is closed.
-- Only describe the result value and reference range you are given. Do not invent diagnoses or other labs.
-- No specific drug dosing.
-- Sign with "Your care team."
-- Return JSON: {"draft": "...", "urgency": "routine | same_day | emergent | crisis"}"""
-
-
-def draft_result_message(lab_name: str, value: float, *, recommended_action: str = "") -> dict[str, Any]:
-    """Draft a plain-language abnormal-result message.
-
-    Output shape:
-      {
-        "classification": {... classify_lab ...},
-        "draft": str,
-        "urgency": "routine|same_day|emergent|crisis",
-        "requires_clinician_review": True,
-        "grounding": [{"claim", "cited_field"}, ...],
-        "ungrounded_claims": [{"claim", "reason"}, ...],
-        "grounded_ratio": float,
-        "send_envelope": {... auto_send_eligible: False ...},
-      }
-    """
-    cls = classify_lab(lab_name, value)
-    # The result message is grounded in exactly one synthetic chart field: the lab.
-    result_chart = {"recent_labs": {cls.get("name"): cls.get("value")}}
-
-    if not claude.available():
-        out: dict[str, Any] = {"draft": "(AI not configured)", "urgency": "routine"}
-    else:
-        user = json.dumps({"classification": cls, "recommended_action": recommended_action})
-        try:
-            resp = claude.messages_create(
-                model=_MODEL,
-                max_tokens=400,
-                system=_RESULT_DRAFT_SYSTEM,
-                messages=[{"role": "user", "content": user}],
-                purpose="result_draft",
-            )
-            text = "".join(getattr(b, "text", "") for b in resp.content).strip()
-            text = text.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-            out = json.loads(text)
-        except Exception as e:
-            log.warning("result draft failed: %s", e)
-            out = {"draft": "(draft failed)", "urgency": "routine"}
-
-    out["classification"] = cls
-    out["requires_clinician_review"] = True
-    # Critical results escalate to emergent (model may go higher, never lower).
-    floor = "emergent" if str(cls.get("status", "")).startswith("critical") else "routine"
-    out["urgency"] = _max_urgency(out.get("urgency", "routine"), floor)
-
-    grounding = assess_grounding(out.get("draft", ""), result_chart)
-    out.update(grounding)
-    out["send_envelope"] = _build_send_envelope(
-        channel="portal_message",
-        draft=out.get("draft", ""),
-        hospital_name="our clinic",
-        urgency=out["urgency"],
-    )
-    return out

@@ -18,10 +18,10 @@ from lib.config import (
 )
 from db import storage
 from routers import (
-    admin, appointments, auth, care_ops, cds_hooks_router, clinical_ai, ehr, ehr_auth,
-    ehr_copilot, encounters, governance, hospitals, identity, insurance, intake, notes,
-    onboarding,
-    pain_flag, patients, prescriptions, public, sms as sms_router, transcribe, triage,
+    admin, appointments, auth, care_ops, cds_hooks_router, clinical_ai, ehr, ehr_auth, ehr_connection,
+    ehr_copilot, encounters, governance, hospitals, identity, insurance, intake, messages,
+    notes, onboarding,
+    pain_flag, patient_messages, patients, prescriptions, public, results, sms as sms_router, transcribe, triage,
     voice, wave4, workflows,
 )
 
@@ -161,6 +161,8 @@ app.include_router(admin.router, prefix="/api/{hospital_id}", tags=["admin"])
 app.include_router(auth.router, prefix="/api/{hospital_id}", tags=["auth"])
 app.include_router(onboarding.router, prefix="/api/{hospital_id}", tags=["onboarding"])
 app.include_router(public.router, prefix="/api/{hospital_id}", tags=["public"])
+# Before ehr, whose /ehr/{mrn} would otherwise answer for /ehr/connection.
+app.include_router(ehr_connection.router, prefix="/api/{hospital_id}", tags=["ehr"])
 app.include_router(ehr.router, prefix="/api/{hospital_id}", tags=["ehr"])
 app.include_router(workflows.router, prefix="/api/{hospital_id}", tags=["workflows"])
 # Wave 1+2 — clinician AI surface (scribe, ddx v2, calculators, screeners,
@@ -174,6 +176,9 @@ app.include_router(care_ops.router, prefix="/api/{hospital_id}", tags=["care-ops
 # OCR-to-eligibility chain, MedicationStatement write, style learning, patient
 # portal messages, nurse triage protocols, TEFCA QHIN stub, telehealth helpers.
 app.include_router(wave4.router, prefix="/api/{hospital_id}", tags=["wave4"])
+app.include_router(messages.router, prefix="/api/{hospital_id}", tags=["messages"])
+app.include_router(patient_messages.router, prefix="/api/{hospital_id}", tags=["messages"])
+app.include_router(results.router, prefix="/api/{hospital_id}", tags=["results"])
 # Public CDS Hooks service — spec-required base path /cds-services.
 app.include_router(cds_hooks_router.router)
 # Public governance / model cards (no auth — for procurement teams + auditors).

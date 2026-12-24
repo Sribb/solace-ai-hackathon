@@ -1,5 +1,6 @@
 import { ArrowRight, Clock, Home, Hospital, MoveUp, Eye, ShieldAlert } from "lucide-react";
 import type { Disposition } from "../../types";
+import { Section } from "../ui/kit";
 
 type Props = {
   disposition: Disposition;
@@ -23,18 +24,15 @@ function dispoBadge(value: Disposition["disposition"]) {
 export function DispositionPanel({ disposition }: Props) {
   if (disposition?.on_hold) {
     return (
-      <section>
-        <div className="text-[11px] uppercase tracking-[0.14em] text-text-muted font-semibold mb-2">
-          Suggested disposition
-        </div>
-        <div className="rounded-lg p-4 bg-error/5 flex items-start gap-2.5">
+      <Section title="Where they go next">
+        <div className="rounded-xl bg-error-container p-5 flex items-start gap-2.5">
           <ShieldAlert size={16} className="text-error shrink-0 mt-0.5" />
           <div>
-            <p className="text-[14px] font-semibold text-ink">On hold. Decide at the bedside.</p>
+            <p className="text-[15px] font-semibold text-ink">On hold. Decide at the bedside.</p>
             <p className="text-[13px] leading-relaxed text-ink mt-1">{disposition.on_hold}</p>
           </div>
         </div>
-      </section>
+      </Section>
     );
   }
   if (!disposition || !disposition.disposition) return null;
@@ -42,41 +40,45 @@ export function DispositionPanel({ disposition }: Props) {
   const badge = dispoBadge(disposition.disposition);
 
   return (
-    <section>
-      <div className="text-[11px] uppercase tracking-[0.14em] text-text-muted font-semibold mb-2">
-        {disposition.rationale ? "Recommended disposition (AI draft)" : "Suggested disposition · from the ESI level only"}
-      </div>
-      <div className="bg-surface-lowest rounded-lg p-4 shadow-soft flex flex-col gap-3">
+    <Section
+      title="Where they go next"
+      aside={
+        <span className="text-[13px] text-text-muted">
+          {disposition.rationale ? "AI draft" : "Based on the priority score only"}
+        </span>
+      }
+    >
+      <div className="panel p-5 flex flex-col gap-3">
         <div className="flex items-center gap-3 flex-wrap">
           <span
-            className={`inline-flex items-center gap-1.5 px-3 h-8 rounded-md text-sm font-bold uppercase tracking-wider ${badge.cls}`}
+            className={`inline-flex items-center gap-1.5 px-3 h-8 rounded-md text-sm font-medium ${badge.cls}`}
           >
             <badge.Icon size={14} />
             {badge.label}
           </span>
           {disposition.level_of_care && (
-            <span className="text-sm font-mono text-text-muted">
-              · {disposition.level_of_care}
+            <span className="text-sm text-text-muted">
+              {disposition.level_of_care}
             </span>
           )}
           {disposition.expected_los_hours > 0 && (
-            <span className="inline-flex items-center gap-1 text-sm font-mono text-text-muted">
+            <span className="inline-flex items-center gap-1 text-sm tabular-nums text-text-muted">
               <Clock size={13} />
-              ~{disposition.expected_los_hours}h LOS
+              about {disposition.expected_los_hours}h stay
             </span>
           )}
         </div>
 
         {disposition.rationale && (
-          <p className="text-[14px] leading-relaxed">{disposition.rationale}</p>
+          <p className="text-[15px] leading-relaxed">{disposition.rationale}</p>
         )}
 
         {disposition.discharge_criteria.length > 0 && (
           <div>
-            <div className="text-[10px] uppercase tracking-wider text-text-muted mb-1">
-              Discharge criteria
+            <div className="text-[13px] text-text-muted mb-1">
+              Ready to go home when
             </div>
-            <ul className="list-disc list-inside text-[13px] space-y-0.5">
+            <ul className="list-disc list-inside text-[15px] leading-relaxed">
               {disposition.discharge_criteria.map((c, i) => (
                 <li key={i}>{c}</li>
               ))}
@@ -86,10 +88,10 @@ export function DispositionPanel({ disposition }: Props) {
 
         {disposition.return_precautions.length > 0 && (
           <div>
-            <div className="text-[10px] uppercase tracking-wider text-error mb-1 font-semibold">
-              Return precautions
+            <div className="text-[13px] text-error mb-1 font-medium">
+              Come back if
             </div>
-            <ul className="list-disc list-inside text-[13px] space-y-0.5 text-ink">
+            <ul className="list-disc list-inside text-[15px] leading-relaxed text-ink">
               {disposition.return_precautions.map((c, i) => (
                 <li key={i}>{c}</li>
               ))}
@@ -97,6 +99,6 @@ export function DispositionPanel({ disposition }: Props) {
           </div>
         )}
       </div>
-    </section>
+    </Section>
   );
 }

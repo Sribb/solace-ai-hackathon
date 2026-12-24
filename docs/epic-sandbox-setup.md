@@ -8,7 +8,7 @@ Below is the exact form data Epic asks for. Open this doc + the Epic developer p
 
 - Personal email (any domain). Epic creates one free developer account per email.
 - 30 minutes.
-- This doc + the live Solace API URL: `https://djfjrel7b1ebi.cloudfront.net`
+- The addresses under Clinical tools > Record system > "For your IT team" on the Solace you are setting up. They change with the server, so copy them from there.
 
 ## Steps
 
@@ -31,43 +31,31 @@ Below is the exact form data Epic asks for. Open this doc + the Epic developer p
 | **Application Name** | `Solace Triage (Sandbox)` |
 | **Application Audience** | `Clinicians or Administrative Users` |
 | **Application Type** | `Confidential Client` (public client also works; confidential is more flexible) |
-| **Incoming API Endpoints** | Leave empty for now |
-| **SMART on FHIR Version** | `STU3` then upgrade to `R4` if presented |
-| **Redirect URI** | `https://djfjrel7b1ebi.cloudfront.net/api/auth/ehr/callback` |
-| **Backend OAuth client?** | No (for now — patient-app flow is user-launched) |
-| **Description** | `AI-powered ER triage with patient intake, ambient scribe, and EHR auto-population. Reads Patient, AllergyIntolerance, MedicationRequest, Condition, Encounter, and Observation; writes DocumentReference and Condition.` |
+| **Incoming API Endpoints** | Read and search for Patient, AllergyIntolerance, MedicationRequest, Condition and Encounter. Read for Practitioner. Create for DocumentReference (Clinical Notes) and Condition. Epic has no way for an outside app to add a triage level, so it goes in the check-in note. |
+| **SMART on FHIR Version** | `R4`, with SMART scope version `v2` and 64-character FHIR IDs |
+| **Redirect URI** | The "Redirect address" from Solace. On the public demo: `https://solace-ai-api.vercel.app/api/auth/ehr/callback` |
+| **Backend OAuth client?** | No. A clinician always signs in. |
+| **Description** | `AI-powered ER triage with patient intake, ambient scribe, and EHR auto-population. Reads Patient, AllergyIntolerance, MedicationRequest, Condition, Encounter, and Practitioner; writes DocumentReference and Condition.` |
 
 ### 4. Select FHIR scopes
 
-Toggle ON every scope listed below. Solace already requests this exact set in `backend/lib/ehr_vendors.py:43-58`.
+Solace asks for these each time someone signs in (`scopes` in `backend/services/ehr_signin.py`), as `.rs` and `.c` or as `.read` and `.write`, whichever the hospital's server speaks.
 
-**User-level (clinician acting on behalf of patients):**
-- `user/Patient.read`
-- `user/Practitioner.read`
-- `user/Encounter.read`
-- `user/Observation.read`
-- `user/MedicationRequest.read`
-- `user/AllergyIntolerance.read`
-- `user/Condition.read`
-
-**Write-back (for the EHR push feature):**
-- `user/DocumentReference.write`
-- `user/Condition.write`
-
-**SMART:**
-- `openid`
-- `fhirUser`
-- `launch`
-- `online_access`
-- `profile`
+- Read: `user/Patient`, `user/AllergyIntolerance`, `user/MedicationRequest`, `user/Condition`, `user/Encounter`, `user/Practitioner`
+- Add: `user/DocumentReference`, `user/Condition`
+- Sign-in: `openid`, `fhirUser`, `profile`, and `launch` when opened from inside a chart
 
 ### 5. Save and capture the client ID
 
-Epic generates a `Non-Production Client ID` (a UUID). **Copy it.** This is the value to drop into Solace as `SOLACE_EPIC_CLIENT_ID`.
+Epic generates a `Non-Production Client ID` (a UUID). **Copy it.** This is `SOLACE_EPIC_TEST_CLIENT_ID` in Solace. It only works on Epic's own test system.
 
-You will also see a `Production Client ID` field — leave that for the App Orchard listing later.
+The `Production Client ID` is `SOLACE_EPIC_CLIENT_ID`. It works at a hospital once that hospital has turned Solace on.
 
-### 6. Flip the Lambda env var
+If you chose a confidential client, put its secret in `SOLACE_EPIC_CLIENT_SECRET`.
+
+### 6. Give the server the client ID
+
+On Vercel, add `SOLACE_EPIC_TEST_CLIENT_ID` to the API project's environment variables and redeploy. On AWS:
 
 ```bash
 aws lambda update-function-configuration \
@@ -76,7 +64,7 @@ aws lambda update-function-configuration \
   --environment "Variables={\
     SOLACE_MODE=aws,\
     HEALTHSCRIBE_ROLE_ARN=arn:aws:iam::704229156617:role/solace-healthscribe-data-access,\
-    SOLACE_EPIC_CLIENT_ID=<paste-the-client-id-here>\
+    SOLACE_EPIC_TEST_CLIENT_ID=<paste-the-client-id-here>\
   }"
 ```
 
@@ -84,34 +72,24 @@ aws lambda update-function-configuration \
 
 ### 7. Test the live flow
 
-1. Open `https://solaceaidemo.vercel.app/demo/clinician`
-2. Click **Sign in with Epic** on the login screen
-3. Epic's login appears — use any of these sandbox creds:
-   - Username: `fhircamila` / Password: `epicepic1` (general patient)
-   - Username: `fhirderrick` / Password: `epicepic1` (alternate)
-4. Consent screen → click **Allow**
-5. You land back on the Solace dashboard, signed in as the Practitioner mapped to that login
+1. Open the clinician sign-in page and choose **Sign in with your hospital**
+2. Choose **Epic**, then Epic's test system
+3. Epic's own login page opens. Use the clinician login from Epic's test data page, <https://fhir.epic.com/Documentation?docId=testpatients>. The `fhircamila` and `fhirderrick` logins are patients, so they won't work here.
+4. The first time, sign in to Solace as well, so it knows which clinician that Epic login belongs to
 
 ### 8. Confirm a real Patient.read
 
-Once signed in, open the clinician console and hit any patient card. The `EHRPanel` will fetch from the Epic sandbox using the access token Solace minted from the Epic OAuth response. Real Synthea-generated test data shows up.
+Clinical tools > Record system > "Find someone" searches Epic's test patients. Open one, link them to a chart, and their allergies, medicines and visits show on that chart.
 
 ## What this unlocks
 
-- Real Epic SMART-on-FHIR sign-in (no more PIN-only path)
+- Real Epic SMART-on-FHIR sign-in (the PIN still works too)
 - Real Patient demographics, allergies, meds, conditions, encounters from Epic's sandbox
-- Real `DocumentReference` write-back via the existing `/ehr-write` endpoint (the SOAP note from Ambient Scribe lands in the Epic test EHR)
+- Real `DocumentReference` write-back from a chart's Hospital record tab. Not yet tried against Epic itself
 
-## Cerner and Athena — same playbook, slower portals
+## Every other record system
 
-The exact pattern repeats:
-
-| Vendor | Portal | Time |
-|---|---|---|
-| **Oracle Cerner / HealtheLife** | <https://code.cerner.com/> | ~1 hour (extra IDM step) |
-| **athenahealth** | <https://developer.athenahealth.com/> | 1–2 weeks (manual approval) |
-
-For each, the redirect URI is identical (`/api/auth/ehr/callback`), the scope set is identical, and Solace already has the vendor row wired in `backend/lib/ehr_vendors.py`. After registration, set `SOLACE_CERNER_CLIENT_ID` or `SOLACE_ATHENA_CLIENT_ID` in the same Lambda env update.
+"For your IT team" in Solace lists all 18, with where to register and which setting each client ID goes in. The redirect address is the same for all of them.
 
 ## Production path (later, not for the sandbox demo)
 

@@ -159,8 +159,8 @@ export function TourOverlay({
                   y={rect.top - PAD}
                   width={rect.width + PAD * 2}
                   height={rect.height + PAD * 2}
-                  rx={12}
-                  ry={12}
+                  rx={18}
+                  ry={18}
                   fill="black"
                 />
               )}
@@ -171,7 +171,7 @@ export function TourOverlay({
             y="0"
             width="100%"
             height="100%"
-            fill="rgba(26, 32, 35, 0.55)"
+            fill="rgba(6, 24, 26, 0.6)"
             mask={`url(#${maskId})`}
           />
         </svg>
@@ -180,13 +180,12 @@ export function TourOverlay({
         {hasSpot && rect && (
           <motion.div
             layout
-            className="absolute rounded-lg ring-2 ring-white/90 pointer-events-none"
+            className="pointer-events-none absolute rounded-[18px] ring-2 ring-white/90"
             style={{
               top: rect.top - PAD,
               left: rect.left - PAD,
               width: rect.width + PAD * 2,
               height: rect.height + PAD * 2,
-              boxShadow: "0 0 0 9999px rgba(26,32,35,0.0)",
             }}
             transition={{ type: "spring", stiffness: 300, damping: 30 }}
           />
@@ -198,37 +197,37 @@ export function TourOverlay({
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] }}
-          className="absolute bg-surface-lowest rounded-xl shadow-lifted p-5 flex flex-col gap-3"
+          className="absolute flex flex-col gap-3 rounded-2xl bg-surface-lowest p-5 shadow-lifted"
           style={cardStyle}
         >
           <div className="flex items-start justify-between gap-3">
-            <div className="text-[10px] uppercase tracking-wider text-text-muted font-semibold pt-0.5">
+            <div className="text-[13px] text-text-muted font-medium pt-0.5">
               Step {stepIndex + 1} of {stepCount}
             </div>
             <button
               type="button"
               onClick={onClose}
               aria-label="Close tour"
-              className="w-7 h-7 -mt-1 -mr-1 rounded-md hover:bg-surface-low flex items-center justify-center text-text-muted shrink-0"
+              className="w-9 h-9 -mt-2 -mr-2 rounded-md hover:bg-surface-low flex items-center justify-center text-text-muted shrink-0"
             >
               <X size={16} />
             </button>
           </div>
 
           <div>
-            <h3 className="text-lg font-bold tracking-editorial text-ink leading-snug">
+            <h3 className="text-[22px] font-medium leading-tight">
               {step.title}
             </h3>
-            <p className="text-[14px] text-text-muted leading-relaxed mt-1.5">{step.body}</p>
+            <p className="mt-1.5 text-[15px] leading-relaxed text-text-muted">{step.body}</p>
           </div>
 
-          {/* Progress chips — numbered, no emojis. */}
+          {/* Progress */}
           <div className="flex items-center gap-1.5 pt-1">
             {Array.from({ length: stepCount }).map((_, i) => (
               <span
                 key={i}
-                className={`h-1.5 rounded-full transition-all ${
-                  i === stepIndex ? "w-5 bg-primary" : "w-1.5 bg-line"
+                className={`h-1.5 rounded-full transition ${
+                  i === stepIndex ? "w-5 bg-primary" : "w-1.5 bg-surface-high"
                 }`}
               />
             ))}
@@ -238,7 +237,7 @@ export function TourOverlay({
             <button
               type="button"
               onClick={onClose}
-              className="text-[13px] font-semibold text-text-muted hover:text-ink transition-colors px-1"
+              className="btn btn-quiet -ml-3"
             >
               Skip
             </button>
@@ -247,7 +246,7 @@ export function TourOverlay({
                 <button
                   type="button"
                   onClick={onPrev}
-                  className="inline-flex items-center gap-1 h-10 px-3 rounded-md text-sm font-semibold text-primary hover:bg-surface-low transition-colors"
+                  className="btn btn-quiet"
                 >
                   <ArrowLeft size={15} /> Back
                 </button>
@@ -255,7 +254,7 @@ export function TourOverlay({
               <button
                 type="button"
                 onClick={onNext}
-                className="inline-flex items-center gap-1.5 h-10 px-4 rounded-md text-sm font-semibold text-white bg-primary bg-primary-gradient shadow-soft hover:brightness-110 transition-all active:scale-[0.98]"
+                className="btn btn-primary"
               >
                 {isLast ? "Done" : "Next"}
                 {!isLast && <ArrowRight size={15} />}

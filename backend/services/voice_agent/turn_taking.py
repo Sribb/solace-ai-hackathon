@@ -86,7 +86,7 @@ def _normalize(text: str) -> str:
     """Lowercase, strip, collapse whitespace, drop edge punctuation."""
     t = (text or "").strip().lower()
     t = re.sub(r"\s+", " ", t)
-    return t.strip(" .,!?;:-—–")
+    return t.strip(" .,!?;:- - –")
 
 
 def is_backchannel(text: str) -> bool:

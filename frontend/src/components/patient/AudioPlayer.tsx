@@ -19,19 +19,14 @@ export function AudioPlayer({ audioUrl }: Props) {
     return () => window.clearTimeout(t);
   }, [audioUrl]);
 
-  if (!audioUrl || failed) {
-    return (
-      <div className="mx-4 mb-4 rounded-lg bg-surface-low px-4 py-3 text-sm text-text-muted">
-        Audio unavailable — please read the guidance above.
-      </div>
-    );
-  }
+  // Everything it would say is already on the page.
+  if (!audioUrl || failed) return null;
 
   return (
-    <div className="sticky bottom-0 w-full bg-surface-lowest/85 backdrop-blur-xl p-4 flex items-center gap-4 shadow-glass">
+    <div className="sticky bottom-0 flex w-full items-center gap-4 bg-surface-lowest px-5 pt-3 shadow-glass" style={{ paddingBottom: "calc(0.75rem + env(safe-area-inset-bottom, 0px))" }}>
       <button
         type="button"
-        className="w-12 h-12 rounded-full bg-primary-gradient text-white flex items-center justify-center shadow-soft"
+        className="flex h-12 w-12 items-center justify-center rounded-full bg-primary text-white transition-colors hover:bg-primary-hover"
         aria-label={playing ? "Pause audio" : "Play audio"}
         onClick={() => {
           const el = ref.current;

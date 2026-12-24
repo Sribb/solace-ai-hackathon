@@ -5,7 +5,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Path, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from db import storage
 from lib import blocklist, quota
@@ -27,6 +27,13 @@ def _identity(request: Request | None) -> tuple[str | None, str]:
     return source_ip, quota.identity_of(source_ip, user_agent)
 
 
+def _for_patient(appt: dict[str, Any]) -> dict[str, Any]:
+    """What the person holding the code sees. Never the phone hash."""
+    return {k: appt.get(k) for k in (
+        "slot_iso", "slot_label", "time_zone", "patient_name", "reason_short", "status", "confirmation_code",
+    )}
+
+
 @router.get("/appointments/availability")
 def availability(
     hospital_id: str = Path(...),
@@ -39,14 +46,17 @@ def availability(
     if not storage.get_hospital(hospital_id):
         raise HTTPException(status_code=404, detail="hospital not found")
     slots = scheduling.open_slots(hospital_id=hospital_id, days=days)
-    return {"slots": [{"iso": s.iso, "label": s.label, "duration_min": s.duration_min} for s in slots]}
+    return {
+        "time_zone": scheduling.time_zone_of(hospital_id),
+        "slots": [{"iso": s.iso, "label": s.label, "duration_min": s.duration_min} for s in slots],
+    }
 
 
 class BookBody(BaseModel):
-    slot_iso: str
-    patient_name: str
-    patient_phone: str
-    reason: str = ""
+    slot_iso: str = Field(..., max_length=40)
+    patient_name: str = Field(..., max_length=120)
+    patient_phone: str = Field(..., max_length=40)
+    reason: str = Field("", max_length=500)
 
 
 @router.post("/appointments/book")
@@ -84,15 +94,16 @@ def book(
     )
 
     # Best-effort SMS confirmation. Doesn't block the booking response.
+    texted = False
     if body.patient_phone and sms.is_configured():
         hospital = storage.get_hospital(hospital_id) or {}
         text = sms.render_appointment_reminder(
             patient_name=body.patient_name,
             hospital_name=hospital.get("name", "the clinic"),
-            when_human=appt["slot_iso"],
+            when_human=appt["slot_label"],
             confirmation_code=appt["confirmation_code"],
         )
-        sms.send(to=body.patient_phone, body=text)
+        texted = bool(sms.send(to=body.patient_phone, body=text).get("success"))
 
     # Fire the appointment.booked workflow trigger.
     from services.workflows import engine as _wf  # noqa: PLC0415
@@ -102,7 +113,7 @@ def book(
         {"appointment": appt, "hospital": {"id": hospital_id}},
     )
 
-    return {"success": True, "appointment": appt}
+    return {"success": True, "texted": texted, "appointment": _for_patient(appt)}
 
 
 @router.get("/appointments/{confirmation_code}")
@@ -122,8 +133,8 @@ def lookup(
 
     appt = scheduling.lookup(hospital_id=hospital_id, confirmation_code=confirmation_code)
     if not appt:
-        raise HTTPException(status_code=404, detail="appointment not found")
-    return appt
+        raise HTTPException(status_code=404, detail="We couldn't find a visit with that code.")
+    return _for_patient(appt)
 
 
 class CancelBody(BaseModel):
@@ -144,7 +155,7 @@ def cancel(
 
     if body is None or not body.confirmation_code:
         raise HTTPException(status_code=400, detail="confirmation_code required")
-    ok = storage.cancel_appointment(body.confirmation_code, hospital_id=hospital_id)
+    ok = storage.cancel_appointment(body.confirmation_code.strip().upper(), hospital_id=hospital_id)
     if not ok:
-        raise HTTPException(status_code=404, detail="appointment not found or wrong hospital")
+        raise HTTPException(status_code=404, detail="We couldn't find a visit with that code.")
     return {"success": True}

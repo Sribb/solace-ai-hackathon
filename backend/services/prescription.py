@@ -95,6 +95,39 @@ def _patient_allergies(medical_info: dict[str, Any] | None) -> list[str]:
     return [str(a).strip() for a in allergies if a and str(a).strip()]
 
 
+def warnings_for(drug: str, patient: dict[str, Any], already_prescribed: list[str]) -> list[dict[str, str]]:
+    """What the checker says about adding this one drug to this patient's chart.
+
+    Problems between drugs they already take are left out: they are not news about this one.
+    """
+    info = patient.get("medical_info") or {}
+    if isinstance(info, str):
+        try:
+            info = json.loads(info)
+        except json.JSONDecodeError:
+            info = {}
+    found = drug_interactions.check(
+        [*_patient_meds(info), *already_prescribed, drug],
+        allergies=_patient_allergies(info),
+        egfr=info.get("egfr") or info.get("crcl"),
+        child_pugh=info.get("child_pugh"),
+    )
+    new = drug_interactions._canon(drug)
+    out: list[dict[str, str]] = []
+    for kind in ("drug_allergy", "drug_drug", "renal", "hepatic", "duplicate_therapy"):
+        for alert in found[kind]:
+            involved = [alert.get("a"), alert.get("b"), alert.get("med"), *(alert.get("members") or [])]
+            if new not in involved:
+                continue
+            reason = str(alert.get("reason") or alert.get("guidance") or "").strip()
+            other = next((x for x in involved if x and x != new), "")
+            lead = {"drug_allergy": "Allergy on the chart", "drug_drug": f"With {other}",
+                    "renal": "Kidney function", "hepatic": "Liver function",
+                    "duplicate_therapy": f"Same kind of drug as {other}" if other else "Same kind of drug twice"}[kind]
+            out.append({"severity": str(alert.get("severity") or "moderate"), "text": f"{lead}: {reason}" if reason else lead})
+    return out
+
+
 def _format_alert(alert: dict[str, Any]) -> str:
     """Render one drug_interactions alert as a short physician-facing line."""
     sev = (alert.get("severity") or "").lower()

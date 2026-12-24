@@ -85,7 +85,7 @@ This is broader than every named competitor (Abridge 1, Suki 4, Phreesia 19, Cle
 
 ## 6. EHR integration
 
-- **Auto-pop on intake:** ID scan + insurance card scan trigger a real FHIR `Patient.search` against `https://launch.smarthealthit.org/v/r4/fhir` (SMART Health IT public sandbox, Synthea population). Allergies, medications, conditions, and the last 5 encounters pre-fill the intake form. Source: `backend/services/fhir_patient_search.py`.
+- **Auto-pop on intake:** ID scan + insurance card scan trigger a real FHIR `Patient.search` against the server in `EHR_FHIR_BASE_URL`. Nothing is sent until that is set. For a demo, point it at the SMART Health IT public sandbox (Synthea population). Allergies, medications, conditions, and the last 5 encounters pre-fill the intake form. Source: `backend/services/fhir_patient_search.py`.
 - **Write-back:** `DocumentReference` (the SOAP note) + `Condition` (from ICD-10 coding) + `AllergyIntolerance` are pushed via the existing `/ehr-write` endpoint. Routes to a local FHIR mock store when no production endpoint is configured. Source: `backend/services/fhir_writer.py`.
 - **Production swap:** set `EHR_FHIR_BASE_URL` and `EHR_FHIR_ACCESS_TOKEN` on the Lambda to point at Epic / Cerner / Athena. Code path is identical. Source: `backend/services/fhir_patient_search.py:32-43`.
 - **Clinician sign-in:** real SMART-on-FHIR PKCE flow for Epic, Cerner, athenahealth, and SMART Health IT. Vendor registry at `backend/lib/ehr_vendors.py`. Epic sandbox app registration recipe at `docs/epic-sandbox-setup.md`.

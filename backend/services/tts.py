@@ -83,14 +83,20 @@ def cache_stats() -> dict:
         return {"entries": len(_lru), "max_entries": _LRU_MAX_ENTRIES}
 
 
-def compose_script(patient_explanation: str, comfort_protocol: list[dict], patient_name: str = "") -> str:
+def compose_script(
+    patient_explanation: str, comfort_protocol: list[dict], patient_name: str = "", language: str = "en",
+) -> str:
     """Short voice script. Full guidance stays on screen."""
+    if (language or "en").split("-")[0].lower() != "en":
+        # The explanation is English. The cards are already in the patient's language.
+        cards = " ".join(f"{c['title'].rstrip('.')}. {c['instruction']}" for c in comfort_protocol)
+        return f"{patient_name.strip()}. {cards}".strip(". ")[:_MAX_SCRIPT_CHARS]
     first = (comfort_protocol[0]["title"].rstrip(".") if comfort_protocol else "").strip()
     name_greeting = f"{patient_name.strip()}, " if patient_name else ""
 
     parts = [
         f"{name_greeting}{patient_explanation.strip()}",
-        f"Read the screen for three ways to feel better right now." if not first else
+        "Read the screen for three ways to feel better right now." if not first else
         f"Read the screen for three ways to feel better, starting with: {first}.",
         "We will alert a clinician if anything changes.",
     ]

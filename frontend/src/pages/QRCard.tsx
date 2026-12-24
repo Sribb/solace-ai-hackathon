@@ -1,5 +1,6 @@
 import { useParams } from "react-router-dom";
 import { QRCodeSVG } from "qrcode.react";
+import { Logo } from "../components/ui/Logo";
 import { getRuntimeConfig } from "../lib/runtime-config";
 
 /**
@@ -17,59 +18,29 @@ export default function QRCard() {
 
   return (
     <div
-      className="min-h-[100dvh] flex flex-col items-center justify-center bg-surface px-8 gap-10"
+      className="aurora flex min-h-[100dvh] flex-col px-6 sm:px-12"
       style={{
-        paddingTop: "calc(3rem + env(safe-area-inset-top, 0px))",
-        paddingBottom: "calc(3rem + env(safe-area-inset-bottom, 0px))",
+        paddingTop: "calc(2rem + env(safe-area-inset-top, 0px))",
+        paddingBottom: "calc(2rem + env(safe-area-inset-bottom, 0px))",
       }}
     >
-      <img
-        src="/solace-logo.png"
-        alt="Solace"
-        className="h-24 w-auto select-none"
-        draggable={false}
-      />
-
-      <div className="flex flex-col items-center gap-3 text-center max-w-lg">
-        <h1 className="text-[44px] font-bold tracking-editorial-tight leading-[1.05] text-ink">
-          Scan to check in.
-        </h1>
-        <p className="text-lg text-text-muted leading-snug">
-          Point your phone camera at the code.
-          <br />
-          No install, no account.
-        </p>
-      </div>
-
-      <div
-        className="bg-surface-lowest rounded-[32px] p-10 shadow-card"
-        role="img"
-        aria-label={`QR code linking to the patient check-in page at ${intakeUrl}`}
-      >
-        {intakeUrl ? (
-          <QRCodeSVG
-            value={intakeUrl}
-            size={420}
-            level="H"
-            includeMargin={false}
-            bgColor="#FFFFFF"
-            fgColor="#1A2023"
-          />
-        ) : (
-          <div className="h-[420px] w-[420px]" />
-        )}
-      </div>
-
-      <div className="flex flex-col items-center gap-1">
-        <div className="text-[11px] uppercase tracking-[0.22em] text-text-muted font-semibold">
-          Direct link
+      <Logo size={24} />
+      <main className="mx-auto grid w-full max-w-6xl flex-1 items-center gap-10 py-8 lg:grid-cols-2 lg:gap-20">
+        <div>
+          <h1 className="text-[52px] font-normal leading-none sm:text-[72px] lg:text-[88px]">Scan to check in</h1>
+          <p className="mt-6 max-w-md text-xl leading-relaxed text-white/85 sm:text-2xl">
+            Point your phone's camera at the code. There's nothing to install and no account to make.
+          </p>
         </div>
-        <div className="font-mono text-sm text-ink">{intakeUrl || "\u00a0"}</div>
-      </div>
-
-      <div className="text-[11px] uppercase tracking-[0.22em] text-text-muted font-semibold">
-        AI-assisted ER check-in
-      </div>
+        <div
+          className="mx-auto w-full max-w-[480px] rounded-[32px] bg-white p-8 shadow-lifted sm:p-10"
+          role="img"
+          aria-label={`QR code linking to the patient check-in page at ${intakeUrl}`}
+        >
+          <QRCodeSVG value={intakeUrl} size={420} level="H" bgColor="#FFFFFF" fgColor="#0D211B" className="h-auto w-full" />
+        </div>
+      </main>
+      <p className="break-all text-[15px] text-white/80">Or type this in: {intakeUrl}</p>
     </div>
   );
 }

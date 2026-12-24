@@ -1,6 +1,8 @@
 import { Mic, Square } from "lucide-react";
+import type { PatientWords } from "../../lib/patient-words";
 
 type Props = {
+  words: PatientWords;
   isRecording: boolean;
   elapsed: number;
   disabled?: boolean;
@@ -8,24 +10,22 @@ type Props = {
   onStop: () => void;
 };
 
-export function MicButton({ isRecording, elapsed, disabled, onStart, onStop }: Props) {
+export function MicButton({ words, isRecording, elapsed, disabled, onStart, onStop }: Props) {
   return (
-    <div className="flex flex-col items-center gap-4">
+    <div className="flex flex-col items-center gap-5">
       <button
         type="button"
         disabled={disabled}
         onClick={isRecording ? onStop : onStart}
-        className={`w-28 h-28 rounded-full flex items-center justify-center text-white shadow-lifted transition-transform active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:ring-offset-2 ${
-          isRecording
-            ? "bg-error animate-pulse-ring"
-            : "bg-primary-gradient hover:brightness-110"
+        className={`flex h-28 w-28 items-center justify-center rounded-full shadow-lifted transition-transform active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 ${
+          isRecording ? "animate-pulse-ring bg-error text-white" : "bg-white text-primary hover:scale-[1.03]"
         }`}
-        aria-label={isRecording ? "Stop recording" : "Start recording your symptoms"}
+        aria-label={isRecording ? words.mic_stop : words.mic_start}
       >
-        {isRecording ? <Square size={40} fill="white" /> : <Mic size={40} />}
+        {isRecording ? <Square size={34} fill="white" aria-hidden /> : <Mic size={40} strokeWidth={1.6} aria-hidden />}
       </button>
-      <div className="text-sm text-text-muted font-mono tracking-wide">
-        {isRecording ? `Listening · ${elapsed}s · tap to stop` : "Tap to speak your symptoms"}
+      <div className="text-[15px] tabular-nums text-white/85">
+        {isRecording ? `${words.mic_stop} ${elapsed}s` : words.mic_start}
       </div>
     </div>
   );

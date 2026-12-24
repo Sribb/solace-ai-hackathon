@@ -50,6 +50,8 @@ def verify_clinician(
         "role": sess.role,
         "hospital_id": sess.hospital_id,
         "auth_method": "jwt",
+        "ehr_sid": sess.ehr_sid,
+        "exp": sess.exp,
     }
 
 

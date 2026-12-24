@@ -91,10 +91,10 @@ export function TourLauncher({
         <button
           type="button"
           onClick={tour.start}
-          aria-label={`${def.label} — open product tour`}
+          aria-label={`${def.label}: open the tour`}
           title={def.label}
           data-tour="tour-launcher"
-          className={`${posClass} z-[60] w-10 h-10 rounded-full bg-surface-lowest shadow-card ring-1 ring-line text-text-muted hover:text-primary hover:ring-primary/40 flex items-center justify-center transition-colors ${buttonClassName}`}
+          className={`${posClass} z-30 flex h-11 w-11 items-center justify-center rounded-full bg-surface-lowest text-text-muted shadow-card transition-colors hover:text-primary ${buttonClassName}`}
         >
           <HelpCircle size={20} strokeWidth={1.75} />
         </button>

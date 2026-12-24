@@ -1,5 +1,6 @@
 import { Chip } from "../ui/Chip";
 import { t } from "../../lib/i18n";
+import { choice, usePatientWords } from "../../lib/patient-words";
 import type { FollowupAnswer, FollowupQuestion } from "../../types";
 
 type Props = {
@@ -9,9 +10,6 @@ type Props = {
   language?: string;
 };
 
-// Localized placeholder maps for the text-input fallback. The questions
-// themselves come from Claude already in the patient's language; only the
-// "type a short answer" placeholder needs localization here.
 const TEXT_PLACEHOLDER: Record<string, string> = {
   en: "Type a short answer",
   es: "Escribe una respuesta corta",
@@ -36,18 +34,18 @@ const TEXT_PLACEHOLDER: Record<string, string> = {
 };
 
 export function FollowupQuestions({ questions, answers, onAnswer, language = "en" }: Props) {
+  const words = usePatientWords(language);
   const yesLabel = t("form_yes", language);
   const noLabel = t("form_no", language);
   const placeholder = TEXT_PLACEHOLDER[language] || TEXT_PLACEHOLDER.en;
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-3">
       {questions.map((q) => (
-        <div key={q.id} className="flex flex-col gap-3">
-          <div className="font-semibold text-lg leading-snug">{q.question}</div>
+        <div key={q.id} role="group" aria-label={choice(words, q.question)} className="panel flex flex-col gap-3.5 p-5">
+          <div className="text-[19px] font-medium leading-snug tracking-editorial">{choice(words, q.question)}</div>
           {q.type === "boolean" && (
             <div className="flex gap-2">
-              {/* Stored answer stays canonical English ("Yes"/"No") so the backend
-                  + downstream Claude prompts work uniformly across languages. */}
+              {/* Saved as "Yes" or "No" in every language, so the server can read it. */}
               <Chip label={yesLabel} selected={answers[q.id] === "Yes"} onToggle={() => onAnswer(q.id, q.question, "Yes")} />
               <Chip label={noLabel} selected={answers[q.id] === "No"} onToggle={() => onAnswer(q.id, q.question, "No")} />
             </div>
@@ -57,7 +55,7 @@ export function FollowupQuestions({ questions, answers, onAnswer, language = "en
               {q.options.map((opt) => (
                 <Chip
                   key={opt}
-                  label={opt}
+                  label={choice(words, opt)}
                   selected={answers[q.id] === opt}
                   onToggle={() => onAnswer(q.id, q.question, opt)}
                 />
@@ -69,8 +67,9 @@ export function FollowupQuestions({ questions, answers, onAnswer, language = "en
               type="text"
               value={answers[q.id] || ""}
               onChange={(e) => onAnswer(q.id, q.question, e.target.value)}
+              aria-label={q.question}
               placeholder={placeholder}
-              className="w-full h-12 px-4 rounded-md bg-surface-lowest shadow-soft ring-1 ring-line focus:ring-primary focus:ring-2 text-base outline-none transition-all"
+              className="field field-lg w-full"
             />
           )}
         </div>

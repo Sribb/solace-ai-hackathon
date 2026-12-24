@@ -58,17 +58,17 @@ RED_FLAG_LIBRARY: list[dict[str, Any]] = [
         "group": "chest_pain",
         "trigger": r"chest|cp\b|substernal|crushing|squeez|pressure|tightness",
         "must_not_miss": [
-            ("Acute coronary syndrome", "I20.9"),
+            ("Acute coronary syndrome", "I24.9"),
             ("Pulmonary embolism", "I26.99"),
             ("Aortic dissection", "I71.00"),
-            ("Pericardial tamponade", "I31.9"),
+            ("Pericardial tamponade", "I31.4"),
             ("Tension pneumothorax", "J93.0"),
             ("Esophageal rupture (Boerhaave)", "K22.3"),
         ],
     },
     {
         "group": "stroke",
-        "trigger": r"weakness|numbness|slurred|facial droop|fast\b|stroke|aphasia|vision loss|dysarthria",
+        "trigger": r"weakness|numbness|slurred|facial droop|stroke|aphasia|vision loss|dysarthria",
         "must_not_miss": [
             ("Acute ischemic stroke", "I63.9"),
             ("Intracranial hemorrhage", "I62.9"),
@@ -89,11 +89,11 @@ RED_FLAG_LIBRARY: list[dict[str, Any]] = [
         "trigger": r"abdominal|abd pain|belly|stomach pain|flank pain",
         "must_not_miss": [
             ("Appendicitis", "K35.80"),
-            ("Bowel obstruction", "K56.60"),
-            ("Mesenteric ischemia", "K55.0"),
-            ("Ruptured abdominal aortic aneurysm", "I71.3"),
-            ("Ectopic pregnancy", "O00.9"),
-            ("Perforated viscus", "K65.9"),
+            ("Bowel obstruction", "K56.609"),
+            ("Mesenteric ischemia", "K55.059"),
+            ("Ruptured abdominal aortic aneurysm", "I71.30"),
+            ("Ectopic pregnancy", "O00.90"),
+            ("Perforated viscus", "K63.1"),
         ],
     },
     {
@@ -122,7 +122,7 @@ RED_FLAG_LIBRARY: list[dict[str, Any]] = [
         "must_not_miss": [
             ("Neonatal sepsis", "P36.9"),
             ("Bacterial meningitis", "G00.9"),
-            ("Herpsimplex (HSV) disease of newborn", "P35.2"),
+            ("Herpes simplex (HSV) in a newborn", "P35.2"),
         ],
     },
     {
@@ -133,7 +133,7 @@ RED_FLAG_LIBRARY: list[dict[str, Any]] = [
     {
         "group": "ectopic",
         "trigger": r"vagin.*bleed|pregnan.*bleed|missed period.*bleed|pelvic pain.*pregnan",
-        "must_not_miss": [("Ectopic pregnancy", "O00.9")],
+        "must_not_miss": [("Ectopic pregnancy", "O00.90")],
     },
     {
         "group": "cauda_equina",
@@ -151,6 +151,62 @@ RED_FLAG_LIBRARY: list[dict[str, Any]] = [
             ("Retropharyngeal abscess", "J39.0"),
         ],
     },
+    # The rest are found by the red-flag rules, so they have no English pattern of their own.
+    {
+        "group": "allergy",
+        "trigger": "",
+        "must_not_miss": [("Anaphylaxis", "T78.2XXA"), ("Angioedema closing the airway", "")],
+    },
+    {
+        "group": "bleeding",
+        "trigger": "",
+        "must_not_miss": [("Shock from blood loss", ""), ("Bleeding made worse by a blood thinner", "")],
+    },
+    {
+        "group": "fainting",
+        "trigger": "",
+        "must_not_miss": [
+            ("Dangerous heart rhythm", "I49.9"),
+            ("Pulmonary embolism", "I26.99"),
+            ("Internal bleeding", ""),
+            ("Aortic dissection", "I71.00"),
+        ],
+    },
+    {
+        "group": "head_injury",
+        "trigger": "",
+        "must_not_miss": [("Bleeding in or around the brain", ""), ("Skull fracture", ""), ("Neck fracture", "")],
+    },
+    {
+        "group": "stiff_neck",
+        "trigger": "",
+        "must_not_miss": [("Bacterial meningitis", "G00.9"), ("Subarachnoid hemorrhage", "I60.9"), ("Sepsis / septic shock", "A41.9")],
+    },
+    {
+        "group": "overdose",
+        "trigger": "",
+        "must_not_miss": [("Acetaminophen poisoning", ""), ("Aspirin poisoning", ""), ("More than one drug taken", "")],
+    },
+    {
+        "group": "seizure",
+        "trigger": "",
+        "must_not_miss": [("Low blood sugar", "E16.2"), ("Intracranial hemorrhage", "I62.9"), ("Meningitis", "G03.9"), ("Eclampsia, if pregnant", "O15.9")],
+    },
+    {
+        "group": "high_sugar",
+        "trigger": "",
+        "must_not_miss": [("Diabetic ketoacidosis", ""), ("Hyperosmolar state", ""), ("An infection that set it off", "")],
+    },
+    {
+        "group": "confusion",
+        "trigger": "",
+        "must_not_miss": [("Low blood sugar", "E16.2"), ("Acute ischemic stroke", "I63.9"), ("Sepsis / septic shock", "A41.9"), ("Drug or alcohol poisoning", "")],
+    },
+    {
+        "group": "crisis",
+        "trigger": "",
+        "must_not_miss": [("An overdose they haven't told you about", "")],
+    },
 ]
 
 
@@ -161,26 +217,9 @@ def match_red_flags(text: str) -> list[dict[str, Any]]:
     for every don't-miss diagnosis whose chief-complaint group keyword fired.
     Shared by ``generate_deep`` here and by ``ddx_v2``.
     """
-    haystack = (text or "").lower()
-    out: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for canon in RED_FLAG_LIBRARY:
-        if not re.search(canon["trigger"], haystack):
-            continue
-        for dx, icd in canon["must_not_miss"]:
-            key = dx.lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append(
-                {
-                    "diagnosis": dx,
-                    "icd10": icd,
-                    "group": canon["group"],
-                    "must_not_miss": True,
-                }
-            )
-    return out
+    from services import starting_plan  # noqa: PLC0415 - it reads the library above
+
+    return starting_plan.dont_miss(text)
 
 
 # ---------------------------------------------------------------------------
@@ -282,7 +321,7 @@ def counterfactual_prompts(differential: list[dict[str, Any]]) -> list[dict[str,
             {
                 "question": f"What finding would let me safely rule OUT {must_miss[0]}?",
                 "discriminates": [must_miss[0]],
-                "why": "Don't-miss diagnosis — needs an explicit rule-out, not just a low rank.",
+                "why": "Don't-miss diagnosis: needs an explicit rule-out, not just a low rank.",
             }
         )
     return prompts
@@ -457,7 +496,7 @@ def _merge_red_flags(
                 "diagnosis": rf["diagnosis"],
                 "icd10": rf["icd10"],
                 "weight": 0.05,
-                "supporting": ["red-flag canon match — verify by exam/test"],
+                "supporting": ["red-flag canon match: verify by exam/test"],
                 "refuting": [],
                 "discriminator": "rule out per institutional pathway",
                 "reasoning": (
@@ -573,6 +612,14 @@ def generate(
     (``diagnosis`` / ``likelihood``). The richer fields are passed through too
     so existing readers keep working while new readers can opt into depth.
     """
+    if not claude.available():
+        # No model, no ranking: just the causes nobody should miss for this complaint.
+        from services import starting_plan  # noqa: PLC0415
+
+        return [
+            {"diagnosis": d["diagnosis"], "icd10": d["icd10"], "likelihood": "unranked", "rule_in": [], "rule_out": [], "must_not_miss": True}
+            for d in starting_plan.dont_miss(transcript, medical_info)
+        ]
     deep = generate_deep(
         transcript,
         esi_level,

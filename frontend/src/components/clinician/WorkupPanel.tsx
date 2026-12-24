@@ -1,99 +1,87 @@
-import { useMemo, useState } from "react";
-import { Beaker, ScanLine, Activity, UserPlus, Check } from "lucide-react";
-import type { WorkupOrders } from "../../types";
+import { useState } from "react";
+import { Activity, Beaker, Check, ScanLine, UserPlus } from "lucide-react";
+import { saveChosenOrders } from "../../lib/api";
+import { when } from "../../lib/format";
+import { useRequest } from "../../hooks/useRequest";
+import type { ChosenOrders, WorkupOrders } from "../../types";
+import { ErrorNote, Section } from "../ui/kit";
 
-type Props = {
-  orders: WorkupOrders;
-};
+type Props = { hospitalId: string; patientId: string; orders: WorkupOrders; chosen?: ChosenOrders | null };
 
-type Section = {
-  key: keyof Pick<WorkupOrders, "labs" | "imaging" | "monitoring" | "consults">;
-  title: string;
-  Icon: typeof Beaker;
-};
-
-const SECTIONS: Section[] = [
-  { key: "labs",       title: "Labs",       Icon: Beaker },
-  { key: "imaging",    title: "Imaging",    Icon: ScanLine },
+const GROUPS = [
+  { key: "labs", title: "Labs", Icon: Beaker },
+  { key: "imaging", title: "Imaging", Icon: ScanLine },
   { key: "monitoring", title: "Monitoring", Icon: Activity },
-  { key: "consults",   title: "Consults",   Icon: UserPlus },
-];
+  { key: "consults", title: "Consults", Icon: UserPlus },
+] as const;
 
-export function WorkupPanel({ orders }: Props) {
-  const all = useMemo(() => {
-    return SECTIONS.flatMap((s) => (orders[s.key] || []).map((o) => `${s.key}:${o}`));
-  }, [orders]);
+/** Suggested orders. The clinician picks, and the picks stay on the chart for the next person. */
+export function WorkupPanel({ hospitalId, patientId, orders, chosen }: Props) {
+  const all = [...new Set(GROUPS.flatMap((g) => orders[g.key] ?? []))];
+  const save = useRequest(saveChosenOrders, "We couldn't save those orders. Please try again.");
+  const saved = save.data ?? chosen ?? null;
+  const [edits, setEdits] = useState<string[] | null>(null);
+  const picked = edits ?? saved?.orders ?? [];
+  if (all.length === 0) return null;
 
-  const [accepted, setAccepted] = useState<Set<string>>(new Set());
-
-  function toggle(id: string) {
-    setAccepted((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
-
-  const total = all.length;
-  if (total === 0) return null;
-
+  const toggle = (order: string) => setEdits(picked.includes(order) ? picked.filter((o) => o !== order) : [...picked, order]);
+  const store = async () => {
+    if (await save.run(hospitalId, patientId, picked)) setEdits(null);
+  };
   return (
-    <section>
-      <div className="flex items-center justify-between mb-2">
-        <div className="text-[11px] uppercase tracking-[0.14em] text-text-muted font-semibold">
-          Workup order set (AI draft)
-        </div>
-        <button
-          type="button"
-          onClick={() => setAccepted(new Set(all))}
-          className="text-[11px] font-medium text-primary hover:text-primary-hover"
-        >
-          Accept all ({total})
+    <Section
+      title="Suggested orders"
+      aside={
+        <button type="button" onClick={() => setEdits(all)} className="btn btn-quiet btn-sm">
+          Pick all {all.length}
         </button>
-      </div>
-      <div className="bg-surface-lowest rounded-lg p-3 shadow-soft flex flex-col gap-3">
-        {SECTIONS.map((s) => {
-          const items = orders[s.key] || [];
-          if (items.length === 0) return null;
-          return (
-            <div key={s.key}>
-              <div className="flex items-center gap-1.5 mb-1.5">
-                <s.Icon size={13} className="text-text-muted" />
-                <div className="text-[10px] uppercase tracking-wider text-text-muted font-semibold">
-                  {s.title}
-                </div>
+      }
+    >
+      <div className="panel flex flex-col gap-4 p-5">
+        {GROUPS.map(({ key, title, Icon }) =>
+          orders[key]?.length ? (
+            <div key={key}>
+              <div className="mb-1.5 flex items-center gap-1.5 text-[13px] font-medium text-text-muted">
+                <Icon size={13} aria-hidden />
+                {title}
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {items.map((order) => {
-                  const id = `${s.key}:${order}`;
-                  const isAccepted = accepted.has(id);
+                {orders[key].map((order) => {
+                  const on = picked.includes(order);
                   return (
                     <button
-                      key={id}
+                      key={order}
                       type="button"
-                      onClick={() => toggle(id)}
-                      className={`inline-flex items-center gap-1 px-2.5 h-7 rounded-md text-[12px] font-medium transition-colors ${
-                        isAccepted
-                          ? "bg-primary text-white"
-                          : "bg-surface-low text-ink hover:bg-primary-fixed"
+                      aria-pressed={on}
+                      onClick={() => toggle(order)}
+                      className={`inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 py-1 text-left text-[13px] font-medium transition-colors ${
+                        on ? "bg-primary text-white" : "bg-surface-low text-ink hover:bg-primary-fixed"
                       }`}
                     >
-                      {isAccepted && <Check size={11} />}
+                      {on && <Check size={11} aria-hidden />}
                       {order}
                     </button>
                   );
                 })}
               </div>
             </div>
-          );
-        })}
-        {orders.rationale && (
-          <div className="text-[12px] text-text-muted italic border-t border-line pt-2">
-            {orders.rationale}
-          </div>
+          ) : null,
         )}
+        {orders.rationale && <p className="border-t border-line pt-3 text-[13px] leading-relaxed text-text-muted">{orders.rationale}</p>}
+        <div className="flex flex-wrap items-center gap-3">
+          {edits && (
+            <button type="button" onClick={() => void store()} disabled={save.busy} className="btn btn-primary btn-sm">
+              {save.busy ? "Saving" : picked.length ? `Save ${picked.length} to the chart` : "Save with none picked"}
+            </button>
+          )}
+          <p className="text-[13px] text-text-muted" role="status">
+            {!edits && saved?.orders.length
+              ? `${saved.orders.length} picked by ${saved.by}, ${when(saved.at)}. Place them in your order system too.`
+              : "Tap the ones you want. Solace keeps your picks on the chart. It doesn't send them to the lab."}
+          </p>
+        </div>
+        {save.error && <ErrorNote onDismiss={() => save.setError(null)}>{save.error}</ErrorNote>}
       </div>
-    </section>
+    </Section>
   );
 }

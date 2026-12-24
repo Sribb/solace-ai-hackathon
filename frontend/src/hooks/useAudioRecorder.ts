@@ -22,6 +22,16 @@ export type UseAudioRecorder = {
 // never hits the timeout.
 const MAX_SECONDS = 60;
 
+/** Safari records mp4 and everyone else records webm. The first one this browser can make wins. */
+function recordingType(): string | undefined {
+  return ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((t) => MediaRecorder.isTypeSupported(t));
+}
+
+/** A file name whose ending matches what was really recorded. */
+export function recordingName(blob: Blob): string {
+  return blob.type.includes("mp4") ? "recording.mp4" : "recording.webm";
+}
+
 // Map our internal ISO-639-1 codes to BCP-47 tags that SpeechRecognition expects.
 const SPEECH_LANG_MAP: Record<string, string> = {
   en: "en-US", es: "es-US", fr: "fr-FR", de: "de-DE",
@@ -34,12 +44,13 @@ const SPEECH_LANG_MAP: Record<string, string> = {
 
 // Minimal type surface for the Web Speech API. The browser types aren't in
 // lib.dom.d.ts on every TS version; declare just what we touch.
+type Heard = { isFinal: boolean; [i: number]: { transcript?: string } | undefined };
 type SpeechRec = {
   start: () => void;
   stop: () => void;
   abort: () => void;
-  onresult: (e: any) => void;
-  onerror: (e: any) => void;
+  onresult: (e: { resultIndex: number; results: ArrayLike<Heard> }) => void;
+  onerror: () => void;
   onend: () => void;
   continuous: boolean;
   interimResults: boolean;
@@ -48,11 +59,12 @@ type SpeechRec = {
 
 function getSpeechCtor(): (new () => SpeechRec) | null {
   if (typeof window === "undefined") return null;
-  const w = window as any;
-  return (w.SpeechRecognition || w.webkitSpeechRecognition || null) as any;
+  const w = window as unknown as Record<string, (new () => SpeechRec) | undefined>;
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
-export function useAudioRecorder(): UseAudioRecorder {
+/** `maxSeconds` stops the recorder by itself. A patient gets a minute, a clinician gets the whole visit. */
+export function useAudioRecorder(maxSeconds = MAX_SECONDS): UseAudioRecorder {
   const [isRecording, setIsRecording] = useState(false);
   const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
   const [elapsed, setElapsed] = useState(0);
@@ -67,11 +79,14 @@ export function useAudioRecorder(): UseAudioRecorder {
   // appended to a separate scratch buffer so the user sees them update live,
   // but only finals are committed to state on stop().
   const finalChunksRef = useRef<string>("");
+  // Browsers stop listening after a pause. This says whether to start again.
+  const listeningRef = useRef(false);
 
   const webSpeechSupported = getSpeechCtor() !== null;
 
   useEffect(() => {
     return () => {
+      listeningRef.current = false;
       if (timerRef.current) window.clearInterval(timerRef.current);
       recorderRef.current?.stream.getTracks().forEach((t) => t.stop());
       try { speechRef.current?.abort(); } catch { /* ignore */ }
@@ -79,6 +94,7 @@ export function useAudioRecorder(): UseAudioRecorder {
   }, []);
 
   const stopInternal = useCallback(() => {
+    listeningRef.current = false;
     if (timerRef.current) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
@@ -98,21 +114,21 @@ export function useAudioRecorder(): UseAudioRecorder {
     chunksRef.current = [];
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-        ? "audio/webm;codecs=opus"
-        : "audio/webm";
-      const recorder = new MediaRecorder(stream, { mimeType });
+      const mimeType = recordingType();
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0) chunksRef.current.push(e.data);
       };
       recorder.onstop = () => {
-        const blob = new Blob(chunksRef.current, { type: mimeType });
+        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || mimeType });
         setAudioBlob(blob);
         stream.getTracks().forEach((t) => t.stop());
       };
       recorderRef.current = recorder;
       recorder.start();
       setIsRecording(true);
+      setPermissionDenied(false);
+      listeningRef.current = true;
 
       // Spin up the Web Speech recognizer in parallel. It uses its own mic
       // session (independent of MediaRecorder) and emits interim+final
@@ -125,18 +141,21 @@ export function useAudioRecorder(): UseAudioRecorder {
           rec.continuous = true;
           rec.interimResults = true;
           rec.lang = SPEECH_LANG_MAP[(langHint || "").toLowerCase()] || "en-US";
-          rec.onresult = (e: any) => {
+          rec.onresult = (e) => {
             let interim = "";
             for (let i = e.resultIndex; i < e.results.length; i++) {
               const segment = e.results[i];
               const txt = segment[0]?.transcript || "";
-              if (segment.isFinal) finalChunksRef.current += txt;
+              if (segment.isFinal) finalChunksRef.current = `${finalChunksRef.current} ${txt}`.trim();
               else interim += txt;
             }
             setLiveTranscript((finalChunksRef.current + " " + interim).trim());
           };
           rec.onerror = () => { /* swallow — server path remains as fallback */ };
-          rec.onend = () => { /* allow caller to read liveTranscript */ };
+          rec.onend = () => {
+            if (!listeningRef.current) return;
+            try { rec.start(); } catch { /* it is already listening */ }
+          };
           speechRef.current = rec;
           rec.start();
         } catch {
@@ -149,13 +168,13 @@ export function useAudioRecorder(): UseAudioRecorder {
       timerRef.current = window.setInterval(() => {
         const secs = Math.floor((Date.now() - startedAt) / 1000);
         setElapsed(secs);
-        if (secs >= MAX_SECONDS) stopInternal();
+        if (secs >= maxSeconds) stopInternal();
       }, 250);
     } catch (err) {
       console.error("Mic permission denied or error:", err);
       setPermissionDenied(true);
     }
-  }, [stopInternal]);
+  }, [stopInternal, maxSeconds]);
 
   const reset = useCallback(() => {
     setAudioBlob(null);
