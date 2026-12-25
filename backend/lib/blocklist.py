@@ -20,7 +20,7 @@ import time
 from fastapi import HTTPException
 
 from db import shared_store
-from lib import audit as _audit
+from lib import audit as _audit, quota
 from lib.config import settings
 
 log = logging.getLogger(__name__)
@@ -29,6 +29,10 @@ BLOCK_TABLE = "solace-blocklist"
 BLOCK_SECONDS = 60 * 60          # 1-hour auto-block
 ABUSE_WINDOW_SECONDS = 10 * 60   # 10-minute abuse counter window
 ABUSE_THRESHOLD = 5              # events in window that triggers the block
+# A whole network is blocked only after ten browsers' worth. One person's typos
+# must not stop check-in for a clinic that shares an address, and changing the
+# browser string must not buy unlimited tries.
+NETWORK_ABUSE_THRESHOLD = 50
 
 
 def _tbl(name: str):
@@ -58,6 +62,9 @@ def is_blocked(identity: str) -> tuple[bool, str | None]:
 def enforce(identity: str, *, source_ip: str | None = None) -> None:
     """Raise 429 if the identity is on the blocklist. Call at top of patient endpoints."""
     blocked, reason = is_blocked(identity)
+    network = quota.network_of(identity)
+    if not blocked and network:
+        blocked, reason = is_blocked(network)
     if blocked:
         _audit.record(
             clinician_id=None, clinician_name=None, action="abuse.blocklist_hit",
@@ -72,6 +79,13 @@ def enforce(identity: str, *, source_ip: str | None = None) -> None:
 
 
 def record_abuse(identity: str, reason: str) -> None:
+    """Count one abusive act against the browser and against its network."""
+    _tick(identity, reason, ABUSE_THRESHOLD)
+    if network := quota.network_of(identity):
+        _tick(network, reason, NETWORK_ABUSE_THRESHOLD)
+
+
+def _tick(identity: str, reason: str, threshold: int) -> None:
     """Tick the abuse counter. On threshold breach, put the identity on the blocklist.
 
     Uses a rolling-bucket counter with the same atomic-increment pattern as quotas.
@@ -82,7 +96,7 @@ def record_abuse(identity: str, reason: str) -> None:
     if settings.solace_mode != "aws":
         count = int(shared_store.get("abuse", key) or 0) + 1
         shared_store.put("abuse", key, count, ttl=ABUSE_WINDOW_SECONDS + 300)
-        if count >= ABUSE_THRESHOLD:
+        if count >= threshold:
             shared_store.put(
                 "block", identity, {"reason": reason, "count": count}, ttl=BLOCK_SECONDS
             )
@@ -106,7 +120,7 @@ def record_abuse(identity: str, reason: str) -> None:
         log.warning("abuse counter update failed: %s", e)
         return
 
-    if count >= ABUSE_THRESHOLD:
+    if count >= threshold:
         try:
             _tbl(BLOCK_TABLE).put_item(Item={
                 "identity": identity,

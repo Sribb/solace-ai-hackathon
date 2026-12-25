@@ -5,11 +5,12 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Path
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from db import storage
 from lib import tenancy
 from lib.auth import audit, require_clinician
+from lib.limits import Body
 from services import patient_education
 
 router = APIRouter()
@@ -19,7 +20,7 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-class NoteBody(BaseModel):
+class NoteBody(Body):
     model_config = ConfigDict(extra="forbid")
 
     text: str = Field(..., max_length=20_000)
@@ -36,7 +37,7 @@ def create_note(
     audit(caller, "notes.create", patient_id=patient_id)
     if body is None or not body.text.strip():
         raise HTTPException(status_code=400, detail="text is required")
-    patient = tenancy.require_patient(patient_id, hospital_id)
+    tenancy.require_patient(patient_id, hospital_id)
 
     # Prefer the authenticated clinician's name when available; fall back to body
     author = caller.get("name") if caller.get("auth_method") == "jwt" else (body.author.strip() or "Clinician")
@@ -68,7 +69,7 @@ def list_notes(
     return {"notes": storage.list_notes(patient_id)}
 
 
-class PublishBody(BaseModel):
+class PublishBody(Body):
     model_config = ConfigDict(extra="forbid")
 
     # Either pass a specific note_id or let the server combine the latest note(s).

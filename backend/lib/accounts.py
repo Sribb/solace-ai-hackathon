@@ -19,11 +19,13 @@ from __future__ import annotations
 import hashlib
 import logging
 import secrets
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from db import shared_store
 from lib.config import settings
 
 log = logging.getLogger(__name__)
@@ -38,6 +40,8 @@ HOSPITAL_INDEX = "hospital-index"
 # Roles allowed to administer a workspace (invite/approve/onboard).
 ADMIN_ROLES = {"admin", "chief"}
 
+_LEFT = "left-team"  # who was taken off a team, kept as long as an old invite could still work
+
 # ---- In-memory stores (local mode) -------------------------------------------------
 _clinicians: dict[str, dict[str, Any]] = {}        # clinician_id -> record
 _magic_tokens: dict[str, dict[str, Any]] = {}      # token_hash -> record
@@ -46,6 +50,14 @@ _access_requests: dict[str, dict[str, Any]] = {}   # request_id -> record
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _now_ms() -> int:
+    return time.time_ns() // 1_000_000
+
+
+def _left_key(hospital_id: str, email_lower: str) -> str:
+    return f"{hospital_id}:{_hash_token(email_lower)}"
 
 
 def _is_aws() -> bool:
@@ -114,6 +126,105 @@ def create_clinician(
     return record
 
 
+def get_clinician(clinician_id: str) -> dict | None:
+    if not _is_aws():
+        return _clinicians.get(clinician_id)
+    return _table(CLINICIANS_TABLE).get_item(Key={"clinician_id": clinician_id}, ConsistentRead=True).get("Item")
+
+
+def remove_clinician(clinician: dict[str, Any]) -> None:
+    """Take someone off the team. Every way in looks this record up, so all of them close.
+
+    An invite they never opened would make the account again, so those stop working too.
+    """
+    shared_store.put(_LEFT, _left_key(clinician["hospital_id"], clinician["email_lower"]), _now_ms(),
+                     ttl=settings.magic_link_ttl_seconds + 60)
+    if _is_aws():
+        _table(CLINICIANS_TABLE).delete_item(Key={"clinician_id": clinician["clinician_id"]})
+    else:
+        _clinicians.pop(clinician["clinician_id"], None)
+
+
+def invite_still_good(token: dict[str, Any]) -> bool:
+    """False if the person was taken off the team after this invite was sent."""
+    left = shared_store.get(_LEFT, _left_key(token["hospital_id"], token["email_lower"]))
+    return left is None or int(token.get("issued_ms", 0)) > int(left)
+
+
+# ---- Second sign-in step (lib/second_step.py) --------------------------------------
+# Each of these changes the account only if it is still in the state the caller saw, so
+# two requests at the same moment can't both use one code.
+_second_step_lock = threading.Lock()
+
+
+def _update_if(clinician_id: str, change: str, only_if: str, values: dict[str, Any]) -> bool:
+    try:
+        _table(CLINICIANS_TABLE).update_item(
+            Key={"clinician_id": clinician_id}, UpdateExpression=change,
+            ConditionExpression=only_if, ExpressionAttributeValues=values,
+        )
+    except Exception as e:  # noqa: BLE001
+        if getattr(e, "response", {}).get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            return False
+        raise
+    return True
+
+
+def turn_on_second_step(clinician_id: str, *, key: str, step: int, recovery: list[str]) -> bool:
+    """Save a new code key. False if this account already has one."""
+    if _is_aws():
+        return _update_if(
+            clinician_id, "SET second_step_key = :k, second_step_last = :s, second_step_recovery = :r",
+            "attribute_exists(clinician_id) AND attribute_not_exists(second_step_key)",
+            {":k": key, ":s": step, ":r": set(recovery)},
+        )
+    with _second_step_lock:
+        rec = _clinicians.get(clinician_id)
+        if not rec or rec.get("second_step_key"):
+            return False
+        rec.update(second_step_key=key, second_step_last=step, second_step_recovery=set(recovery))
+        return True
+
+
+def use_second_step(clinician_id: str, step: int) -> bool:
+    """Spend the code for this half minute. False if it, or a newer one, was already used."""
+    if _is_aws():
+        return _update_if(clinician_id, "SET second_step_last = :s", "second_step_last < :s", {":s": step})
+    with _second_step_lock:
+        rec = _clinicians.get(clinician_id) or {}
+        if step <= int(rec.get("second_step_last", step)):
+            return False
+        rec["second_step_last"] = step
+        return True
+
+
+def use_recovery_code(clinician_id: str, code_hash: str) -> bool:
+    if _is_aws():
+        return _update_if(
+            clinician_id, "DELETE second_step_recovery :one", "contains(second_step_recovery, :h)",
+            {":one": {code_hash}, ":h": code_hash},
+        )
+    with _second_step_lock:
+        left = (_clinicians.get(clinician_id) or {}).get("second_step_recovery") or set()
+        if code_hash not in left:
+            return False
+        left.discard(code_hash)
+        return True
+
+
+def reset_second_step(clinician_id: str) -> None:
+    """For a lost phone. They set it up again the next time they sign in."""
+    if _is_aws():
+        _table(CLINICIANS_TABLE).update_item(
+            Key={"clinician_id": clinician_id},
+            UpdateExpression="REMOVE second_step_key, second_step_last, second_step_recovery",
+        )
+        return
+    with _second_step_lock:
+        for name in ("second_step_key", "second_step_last", "second_step_recovery"):
+            (_clinicians.get(clinician_id) or {}).pop(name, None)
+
+
 # ---- Magic-link tokens -------------------------------------------------------------
 def issue_magic_token(
     *,
@@ -141,6 +252,7 @@ def issue_magic_token(
         "role": role,
         "name": (name or "").strip(),
         "created_at": _now_iso(),
+        "issued_ms": _now_ms(),
         "expires_at": expires_at,
     }
     if not _is_aws():

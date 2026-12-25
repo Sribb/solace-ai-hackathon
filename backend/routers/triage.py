@@ -14,12 +14,13 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from db import storage
 from lib import tenancy
 from lib.acuity import current_esi
 from lib.auth import audit, require_clinician
+from lib.limits import Body
 from services import bedside, encounter_ledger, triage_ml
 from services.workflows import engine as workflow_engine
 
@@ -32,7 +33,7 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-class VitalsBody(BaseModel):
+class VitalsBody(Body):
     model_config = ConfigDict(extra="forbid")
 
     systolic_bp: float | None = Field(None, ge=40, le=260)

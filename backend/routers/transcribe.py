@@ -18,7 +18,7 @@ import time
 from fastapi import APIRouter, File, Form, HTTPException, Path, Request, UploadFile
 
 from db import storage
-from lib import blocklist, consent, content_guard, quota, uploads
+from lib import blocklist, client_ip, consent, content_guard, quota, uploads
 from services import followups, transcription
 
 log = logging.getLogger(__name__)
@@ -30,18 +30,16 @@ router = APIRouter()
 async def transcribe_and_ask(
     hospital_id: str = Path(...),
     audio_file: UploadFile | None = File(None),
-    pre_transcribed_text: str | None = Form(None),
-    medical_info: str | None = Form(None),
-    preferred_language: str | None = Form(None),
-    consent_granted: str | None = Form(None),
+    pre_transcribed_text: str | None = Form(None, max_length=20_000),
+    medical_info: str | None = Form(None, max_length=50_000),
+    preferred_language: str | None = Form(None, max_length=16),
+    consent_granted: str | None = Form(None, max_length=16),
     request: Request = None,
 ) -> dict:
     if not storage.get_hospital(hospital_id):
         raise HTTPException(status_code=404, detail=f"Unknown hospital '{hospital_id}'")
 
-    source_ip = request.headers.get("x-forwarded-for", request.client.host if request and request.client else None) if request else None
-    user_agent = request.headers.get("user-agent") if request else None
-    identity = quota.identity_of(source_ip, user_agent)
+    source_ip, user_agent, identity = client_ip.caller(request)
     blocklist.enforce(identity, source_ip=source_ip)
 
     # SEC-004 / HIPAA §164.508. Patient audio carries spoken symptoms, names
@@ -88,7 +86,9 @@ async def transcribe_and_ask(
             # Patient's explicit language pick wins over Whisper auto-detect.
             language = selected_lang or t.language
         except transcription.TranscriptionError as e:
-            raise HTTPException(status_code=503, detail=f"Voice transcription unavailable: {e}")
+            # The provider's message can quote what was said.
+            log.warning("transcribe failed: %s", type(e).__name__)
+            raise HTTPException(status_code=503, detail="We couldn't hear that recording. Please try again, or type instead.") from e
         ok, cleaned, _ = content_guard.scan(transcript, label="transcribe.whisper", source_ip=source_ip, user_agent=user_agent)
         if not ok:
             raise HTTPException(status_code=422, detail="content rejected by abuse scanner")

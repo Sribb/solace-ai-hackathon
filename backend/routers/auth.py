@@ -8,12 +8,13 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
-from pydantic import BaseModel
+from pydantic import Field
 
-from lib import accounts, audit as _audit
-from lib import blocklist, jwt_auth, quota
-from lib.auth import require_clinician
+from lib import accounts, audit as _audit, client_ip, site_links
+from lib import blocklist, jwt_auth, quota, second_step, sessions
+from lib.auth import audit, require_clinician
 from lib.config import settings
+from lib.limits import Body
 from db import storage
 from services import email as email_service
 
@@ -22,37 +23,22 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 
-class LoginBody(BaseModel):
-    clinician_name: str
-    pin: str
+class LoginBody(Body):
+    clinician_name: str = Field(..., max_length=120)
+    pin: str = Field(..., max_length=72)
 
 
-class MagicRequestBody(BaseModel):
-    email: str
+class MagicRequestBody(Body):
+    email: str = Field(..., max_length=254)
 
 
-class MagicVerifyBody(BaseModel):
-    token: str
+class MagicVerifyBody(Body):
+    token: str = Field(..., max_length=256)
 
 
-def _client_meta(request: Request | None) -> tuple[str | None, str | None]:
-    if request is None:
-        return None, None
-    source_ip = request.headers.get(
-        "x-forwarded-for", request.client.host if request.client else None
-    )
-    return source_ip, request.headers.get("user-agent")
-
-
-def _frontend_base(request: Request | None) -> str:
-    """Origin the emailed link points at: configured app_base_url, else request origin."""
-    if settings.app_base_url:
-        return settings.app_base_url.rstrip("/")
-    if request is not None:
-        origin = request.headers.get("origin") or request.headers.get("referer")
-        if origin:
-            return origin.split("/h/")[0].rstrip("/")
-    return ""
+class SecondStepBody(Body):
+    ticket: str = Field(..., max_length=2_000)
+    code: str = Field(..., max_length=20)
 
 
 @router.post("/auth/login")
@@ -64,19 +50,11 @@ def login(
     if body is None or not body.clinician_name.strip() or not body.pin:
         raise HTTPException(status_code=400, detail="clinician_name + pin required")
 
-    source_ip = None
-    user_agent = None
-    if request is not None:
-        source_ip = request.headers.get(
-            "x-forwarded-for", request.client.host if request.client else None
-        )
-        user_agent = request.headers.get("user-agent")
-
     # SEC-003 pattern: per-IP rate limiting BEFORE any DB lookup or bcrypt work.
     # The per-account brute-force lockout below only protects a known account;
     # this layer caps credential-stuffing / enumeration sweeps that rotate the
     # clinician_name across many accounts from one identity.
-    identity_hash = quota.identity_of(source_ip, user_agent)
+    source_ip, user_agent, identity_hash = client_ip.caller(request)
     blocklist.enforce(identity_hash, source_ip=source_ip)
     quota.check_and_consume(identity_hash, "auth.login", source_ip=source_ip)
 
@@ -130,25 +108,7 @@ def login(
         )
         raise HTTPException(status_code=401, detail="incorrect name or PIN")
 
-    # Success — clear any failed attempt counter and issue token
-    jwt_auth.clear_failed_attempts(clinician["clinician_id"])
-    token, sess = jwt_auth.issue_token(clinician)
-    jwt_auth.update_last_login(clinician["clinician_id"])
-    _audit.record(
-        clinician_id=clinician["clinician_id"],
-        clinician_name=clinician["name"],
-        action="auth.login_success",
-        source_ip=source_ip,
-        status_code=200,
-    )
-    return {
-        "token": token,
-        "clinician_id": sess.clinician_id,
-        "name": sess.name,
-        "role": sess.role,
-        "hospital_id": sess.hospital_id,
-        "expires_at": sess.exp,
-    }
+    return _let_in(clinician, "auth.login_success", source_ip)
 
 
 @router.post("/auth/magic/request")
@@ -171,10 +131,11 @@ def magic_request(
             detail="Email sign-in is off in the public demo. Use the demo name and PIN instead.",
         )
 
-    source_ip, user_agent = _client_meta(request)
-    identity_hash = quota.identity_of(source_ip, user_agent)
+    source_ip, _, identity_hash = client_ip.caller(request)
     blocklist.enforce(identity_hash, source_ip=source_ip)
     quota.check_and_consume(identity_hash, "auth.magic_request", source_ip=source_ip)
+    # Before the lookup, so a missing setting reads the same for every address.
+    site = site_links.frontend_base()
 
     # Generic response — identical on hit and miss.
     response: dict = {"status": "sent", "message": "If that email is registered, a sign-in link is on its way."}
@@ -191,7 +152,7 @@ def magic_request(
     hospital = storage.get_hospital(hospital_id) or {}
     hospital_name = hospital.get("name", hospital_id)
     raw = accounts.issue_magic_token(hospital_id=hospital_id, email=body.email, purpose="login")
-    link = f"{_frontend_base(request)}/h/{hospital_id}/auth/verify?token={raw}"
+    link = f"{site}/h/{hospital_id}/auth/verify?token={raw}"
     send_result = email_service.send_magic_link(
         to=body.email, link=link, hospital_name=hospital_name, purpose="login"
     )
@@ -220,8 +181,7 @@ def magic_verify(
     if body is None or not body.token.strip():
         raise HTTPException(status_code=400, detail="token required")
 
-    source_ip, _ua = _client_meta(request)
-    identity_hash = quota.identity_of(source_ip, request.headers.get("user-agent") if request else None)
+    source_ip, _, identity_hash = client_ip.caller(request)
     blocklist.enforce(identity_hash, source_ip=source_ip)
     quota.check_and_consume(identity_hash, "auth.magic_verify", source_ip=source_ip)
 
@@ -235,6 +195,8 @@ def magic_verify(
         raise HTTPException(status_code=401, detail="This link is invalid or has expired. Request a new one.")
 
     if rec.get("purpose") == "invite":
+        if not accounts.invite_still_good(rec):
+            raise HTTPException(status_code=401, detail="This invite was cancelled. Ask your admin for a new one.")
         clinician = accounts.create_clinician(
             hospital_id=hospital_id,
             email=rec["email"],
@@ -246,12 +208,61 @@ def magic_verify(
         if not clinician:
             raise HTTPException(status_code=401, detail="This link is invalid or has expired. Request a new one.")
 
+    return _let_in(clinician, "auth.magic_verify_success", source_ip, purpose=rec.get("purpose"))
+
+
+@router.post("/auth/second-step")
+def finish_second_step(
+    request: Request,
+    body: SecondStepBody,
+    hospital_id: str = Path(...),
+) -> dict:
+    """Take the six-digit code (or a recovery code) and open the session."""
+    source_ip, _, identity_hash = client_ip.caller(request)
+    blocklist.enforce(identity_hash, source_ip=source_ip)
+    quota.check_and_consume(identity_hash, "auth.second_step", source_ip=source_ip)
+    try:
+        clinician, new_key = second_step.owner(body.ticket, hospital_id)
+    except second_step.TicketExpired as e:
+        raise HTTPException(status_code=410, detail="That took too long. Please sign in again from the start.") from e
+
+    cid = clinician["clinician_id"]
+    if jwt_auth.check_lockout(cid):
+        raise HTTPException(status_code=429, detail="Too many wrong codes. Try again in 30 minutes.")
+    try:
+        recovery = second_step.check(clinician, new_key, body.code)
+    except second_step.WrongCode as e:
+        # Counted with wrong PINs, so knowing the PIN doesn't buy endless guesses here.
+        jwt_auth.record_failed_attempt(cid)
+        blocklist.record_abuse(identity_hash, "auth.second_step_wrong")
+        _audit.record(
+            clinician_id=cid, clinician_name=clinician.get("name"), action="auth.second_step_failed",
+            source_ip=source_ip, status_code=401,
+        )
+        raise HTTPException(status_code=401, detail="That code didn't work. Wait for the next one and try again.") from e
+    session = _open_session(clinician, "auth.second_step_set_up" if new_key else "auth.second_step_success", source_ip)
+    return {**session, "recovery_codes": recovery} if recovery else session
+
+
+def _let_in(clinician: dict, action: str, source_ip: str | None, **extra) -> dict:
+    """Open the session, or say what is still needed first."""
+    if not second_step.needed_for(clinician):
+        return _open_session(clinician, action, source_ip, **extra)
+    _audit.record(
+        clinician_id=clinician["clinician_id"], clinician_name=clinician.get("name"),
+        action="auth.first_step_success", source_ip=source_ip, status_code=200, extra=extra or None,
+    )
+    return second_step.start(clinician)
+
+
+def _open_session(clinician: dict, action: str, source_ip: str | None, **extra) -> dict:
+    # Wrong tries are forgiven only once they are all the way in.
+    jwt_auth.clear_failed_attempts(clinician["clinician_id"])
     token, sess = jwt_auth.issue_token(clinician)
     jwt_auth.update_last_login(clinician["clinician_id"])
     _audit.record(
         clinician_id=clinician["clinician_id"], clinician_name=clinician.get("name"),
-        action="auth.magic_verify_success", source_ip=source_ip, status_code=200,
-        extra={"purpose": rec.get("purpose")},
+        action=action, source_ip=source_ip, status_code=200, extra=extra or None,
     )
     return {
         "token": token,
@@ -261,6 +272,26 @@ def magic_verify(
         "hospital_id": sess.hospital_id,
         "expires_at": sess.exp,
     }
+
+
+class LogoutBody(Body):
+    everywhere: bool = False
+
+
+@router.post("/auth/logout")
+def logout(
+    request: Request,
+    body: LogoutBody | None = None,
+    hospital_id: str = Path(...),
+    caller: dict = Depends(require_clinician),
+) -> dict:
+    """End this session on the server, or every session this person has."""
+    everywhere = bool(body and body.everywhere)
+    sessions.end(caller["sid"], caller["exp"])
+    if everywhere:
+        sessions.end_all(caller["clinician_id"])
+    audit(caller, "auth.logout", request=request, status_code=200, extra={"everywhere": everywhere})
+    return {"signed_out": True}
 
 
 @router.get("/auth/whoami")

@@ -5,10 +5,12 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+from pydantic import Field
 
 from db import storage
 from lib import ehr_approvals, ehr_directory, ehr_vendors
-from lib.auth import audit, require_clinician
+from lib.auth import audit, require_clinician, require_manager
+from lib.limits import Body
 from routers.ehr_auth import callback_url
 from services import ehr_live, ehr_people, ehr_signin, fhir_patient_search
 from services.ehr_live import Connection, RecordError
@@ -65,21 +67,26 @@ def disconnect(
     return {"connected": False}
 
 
-@router.get("/ehr/people")
+class PersonSearch(Body):
+    family: str = Field("", max_length=80)
+    given: str = Field("", max_length=80)
+    birth_date: str = Field("", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+
+
+@router.post("/ehr/people")
 def find_people(
     request: Request,
-    family: str = Query("", max_length=80),
-    given: str = Query("", max_length=80),
-    birth_date: str = Query("", pattern=r"^(\d{4}-\d{2}-\d{2})?$"),
+    body: PersonSearch,
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
-    """Look someone up in the hospital's own records."""
+    """Look someone up in the hospital's own records. Sent as a body because web
+    addresses are kept in logs along the way, and this one would hold a name and birth date."""
     conn = _need(caller)
-    if len(family.strip()) < 2:
+    if len(body.family.strip()) < 2:
         raise HTTPException(status_code=400, detail="Type at least two letters of their last name.")
     audit(caller, "ehr.people_search", request=request)
     try:
-        people = ehr_people.find(conn, family=family.strip(), given=given.strip(), born=birth_date)
+        people = ehr_people.find(conn, family=body.family.strip(), given=body.given.strip(), born=body.birth_date)
     except RecordError as e:
         if e.status == 422:
             raise HTTPException(status_code=422, detail=f"{conn.label} needs more to go on. Add their first name and date of birth.") from e
@@ -108,7 +115,7 @@ def one_person(
 
 
 @router.get("/ehr/setup")
-def setup_facts(caller: dict = Depends(require_clinician)) -> dict[str, Any]:
+def setup_facts(caller: dict = Depends(require_manager)) -> dict[str, Any]:
     """What an IT team needs to register Solace with each vendor. Says whether keys are set,
     never what they are."""
     audit(caller, "ehr.setup_view")

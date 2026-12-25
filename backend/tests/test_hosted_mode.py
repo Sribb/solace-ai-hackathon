@@ -268,7 +268,7 @@ def test_the_public_demo_only_connects_to_test_systems(client):
     assert client.get("/api/auth/ehr/vendors").json()["tests_only"] is True
     real = client.get("/api/auth/ehr/places", params={"q": "mayo clinic", "vendor": "epic"}).json()["places"][0]
     r = client.post("/api/auth/ehr/start", json={
-        "hospital_id": "demo", "url": real["url"], "challenge": "a" * 43, "return_to": "http://localhost:5173/ehr/callback"})
+        "hospital_id": "demo", "url": real["url"], "challenge": "a" * 43, "return_to": "https://solace-ai-demo.vercel.app/ehr/callback"})
     assert r.status_code == 403 and "public demo" in r.json()["detail"]
 
 

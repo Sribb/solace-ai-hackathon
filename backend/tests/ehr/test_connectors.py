@@ -226,9 +226,9 @@ def test_we_ask_for_nothing_it_would_turn_down(there, vendor):
 @pytest.mark.parametrize("vendor", RULES)
 def test_it_finds_the_person_and_reads_the_whole_chart(there, vendor):
     server, c, _ = there(vendor)
-    found = c.get("/api/mercy/ehr/people", params={"family": "Diaz", "given": "Rosa", "birth_date": "1980-02-03"})
+    found = c.post("/api/mercy/ehr/people", json={"family": "Diaz", "given": "Rosa", "birth_date": "1980-02-03"})
     assert [p["fhir_id"] for p in found.json()["people"]] == ["p1"], found.text
-    assert c.get("/api/mercy/ehr/people", params={"family": "Diaz"}).json()["people"], "a last name alone finds people too"
+    assert c.post("/api/mercy/ehr/people", json={"family": "Diaz"}).json()["people"], "a last name alone finds people too"
 
     record = c.get("/api/mercy/ehr/people/p1").json()["record"]
     assert record["allergies"] == ["Penicillin"]
@@ -308,12 +308,36 @@ def test_people_are_asked_for_the_way_each_system_can_answer():
     assert ask(CONNECTORS["athena"], family="Diaz")["name"] == "Diaz"
 
 
+def test_greenway_is_never_asked_for_a_permission_its_guide_leaves_out():
+    """Its server lists no permissions, and it refuses the whole sign-in over one it doesn't know."""
+    cfg = Server("greenway", "https://x.example/fhir").config()
+    for from_chart in (False, True):
+        assert "profile" not in ehr_signin.scopes(cfg, CONNECTORS["greenway"], from_chart=from_chart).split()
+
+
 @pytest.mark.parametrize("vendor", RULES)
 def test_what_we_tell_people_to_register_is_what_we_ask_for(vendor):
     cfg = Server(vendor, "https://x.example/fhir").config()
     how = CONNECTORS[vendor]
     asked = {*ehr_signin.scopes(cfg, how).split(), *ehr_signin.scopes(cfg, how, from_chart=True).split()}
     assert set(ehr_approvals.permissions(vendor).split()) == asked
+
+
+@pytest.mark.parametrize("vendor,took", [("ecw", "read"), ("medhost", "read"), ("oracle", "read"), ("athena", "rs")])
+def test_a_server_that_takes_both_spellings_is_asked_in_the_one_we_registered(vendor, took):
+    """eClinicalWorks only offers the older spelling on its form, and its servers list both."""
+    both = [f"user/{kind}.{word}" for kind in ehr_signin.READS for word in ("read", "rs")]
+    cfg = smart_auth.SmartConfiguration(scopes_supported=["openid", *both], capabilities=["permission-v1", "permission-v2"])
+    asked = [s for s in ehr_signin.scopes(cfg, CONNECTORS[vendor]).split() if s.startswith("user/")]
+    assert {s.split(".")[1] for s in asked} == {took}
+
+
+@pytest.mark.parametrize("word", ["read", "rs"])
+def test_altera_servers_that_take_one_spelling_are_asked_in_that_one(word):
+    """In December 2026, 6 of 12 Altera hospitals listed only the older spelling and 6 only the newer."""
+    cfg = smart_auth.SmartConfiguration(scopes_supported=["openid", f"user/*.{word}"], capabilities=["permission-v1", "permission-v2"])
+    asked = [s for s in ehr_signin.scopes(cfg, CONNECTORS["altera"]).split() if s.startswith("user/")]
+    assert asked and {s.split(".")[1] for s in asked} == {word}
 
 
 def test_every_vendor_has_a_route_to_approval_that_can_be_followed():

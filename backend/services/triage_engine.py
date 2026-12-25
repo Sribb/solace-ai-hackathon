@@ -166,8 +166,6 @@ def _parse_chief_complaint(text: str) -> tuple[int, float]:
         (ESI_5_PATTERNS, 5, 0.85),
     ]
 
-    _log.info("TRIAGE_PARSE complaint=%r", normalized[:200])
-
     # Scan from most critical to least — first level with a match wins
     for patterns, level, base_conf in pattern_map:
         matched = [pat for pat in patterns if _re.search(pat, normalized)]
@@ -176,7 +174,8 @@ def _parse_chief_complaint(text: str) -> tuple[int, float]:
             _log.info("TRIAGE_MATCH level=%d conf=%.2f matches=%d first=%s", level, conf, len(matched), matched[0][:60])
             return level, conf
 
-    _log.warning("TRIAGE_NO_MATCH complaint=%r: defaulting to ESI 3", normalized[:200])
+    # Never the words themselves: they are the patient's, and this goes to the server's log.
+    _log.warning("TRIAGE_NO_MATCH length=%d: defaulting to ESI 3", len(normalized))
 
     # Fallback: try legacy exact-substring matching (most critical first)
     legacy_map = [

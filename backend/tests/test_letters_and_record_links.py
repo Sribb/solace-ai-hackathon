@@ -67,7 +67,7 @@ def test_linking_a_chart_checks_the_hospital_and_can_be_undone(monkeypatch):
     link = lambda hospital, fhir_id: ehr.link_record(hospital, ehr.RecordLinkBody(patient_id="p-1", fhir_id=fhir_id), {})  # noqa: E731
 
     assert link("demo", "abc-123")["ehr_fhir_id"] == "abc-123"
-    assert saved["p-1"] == {"ehr_fhir_id": "abc-123", "ehr_home": ""}
+    assert saved["p-1"] == {"ehr_fhir_id": "abc-123", "ehr_home": "", "ehr_mrn": ""}
     assert link("demo", "")["ehr_fhir_id"] is None
     saved.clear()
     with pytest.raises(HTTPException):

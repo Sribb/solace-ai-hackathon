@@ -1,5 +1,5 @@
 """Care operations endpoints — eligibility (270/271), no-show prediction,
-HEDIS care-gap surfacing, SDoH PRAPARE screener, FHIR write-back, governance.
+HEDIS care-gap surfacing, SDoH PRAPARE screener, governance.
 """
 from __future__ import annotations
 
@@ -8,12 +8,11 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path
-from pydantic import BaseModel
 
-from db import storage
 from lib import tenancy
 from lib.auth import audit, require_clinician
-from services import eligibility, fhir_writer, hedis, no_show, scheduling, screeners, sdoh
+from lib.limits import Body
+from services import eligibility, hedis, no_show, scheduling, screeners, sdoh
 
 log = logging.getLogger(__name__)
 
@@ -21,7 +20,7 @@ router = APIRouter()
 
 
 # ---- Eligibility ---------------------------------------------------------------
-class EligibilityBody(BaseModel):
+class EligibilityBody(Body):
     payer_name: str
     member_id: str
     patient_first: str
@@ -51,7 +50,7 @@ def elig_check(
 
 
 # ---- No-show prediction --------------------------------------------------------
-class NoShowBody(BaseModel):
+class NoShowBody(Body):
     appointment_iso: str
     prior_no_shows: int = 0
     prior_completed: int = 0
@@ -82,7 +81,7 @@ def no_show_predict(
         raise HTTPException(status_code=400, detail=f"invalid no-show prediction input: {e}")
 
 
-class NoShowEquityBody(BaseModel):
+class NoShowEquityBody(Body):
     records: list[dict[str, Any]]
     group_key: str = "demographic_group"
 
@@ -102,7 +101,7 @@ def no_show_equity_audit(
         raise HTTPException(status_code=400, detail=f"invalid no-show equity audit input: {e}")
 
 
-class ReminderPlanBody(BaseModel):
+class ReminderPlanBody(Body):
     tier: str
     appointment_iso: str | None = None
     no_show_probability: float | None = None
@@ -164,7 +163,7 @@ def care_gaps(
         raise HTTPException(status_code=400, detail=f"could not evaluate care gaps: {e}")
 
 
-class GapsAdHocBody(BaseModel):
+class GapsAdHocBody(Body):
     patient: dict[str, Any]
 
 
@@ -198,7 +197,7 @@ def care_gaps_sidebar(
 
 
 # ---- SDoH PRAPARE --------------------------------------------------------------
-class PrapareBody(BaseModel):
+class PrapareBody(Body):
     answers: dict[str, Any]
 
 
@@ -215,7 +214,7 @@ def sdoh_prapare(
         raise HTTPException(status_code=400, detail=f"could not score PRAPARE screener: {e}")
 
 
-class SdohScreenBody(BaseModel):
+class SdohScreenBody(Body):
     answers: dict[str, Any]
     instrument: str = "prapare"
 
@@ -235,7 +234,7 @@ def sdoh_screen(
         raise HTTPException(status_code=400, detail=f"could not score SDoH screener: {e}")
 
 
-class SdohReferralBody(BaseModel):
+class SdohReferralBody(Body):
     domain: str
     patient_ref: str
     consent: bool = False
@@ -269,7 +268,7 @@ def sdoh_referral(
         raise HTTPException(status_code=400, detail=f"could not build SDoH referral: {e}")
 
 
-class SdohReferralsBody(BaseModel):
+class SdohReferralsBody(Body):
     screen_result: dict[str, Any]
     patient_ref: str
     consent: bool = False
@@ -297,74 +296,3 @@ def sdoh_referrals(
     except (KeyError, ValueError, TypeError) as e:
         raise HTTPException(status_code=400, detail=f"could not build SDoH referrals: {e}")
     return {"count": len(referrals), "referrals": referrals}
-
-
-# ---- FHIR write-back -----------------------------------------------------------
-class FhirWriteBody(BaseModel):
-    patient_ref: str  # e.g. "Patient/abc"
-    note_text: str | None = None
-    conditions: list[dict[str, str]] = []  # [{icd10, display}]
-    allergies: list[dict[str, str]] = []   # [{substance, reaction, severity}]
-    vitals: list[dict[str, Any]] = []      # [{loinc, display, value, unit}]
-    social: list[dict[str, str]] = []      # [{loinc, display, text}]
-    immunizations: list[dict[str, str]] = []  # [{cvx, display}]
-
-
-@router.post("/ehr-write")
-def ehr_write(
-    hospital_id: str = Path(...),
-    body: FhirWriteBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "ehr.write", patient_id=body.patient_ref)
-    results: list[dict[str, Any]] = []
-
-    def _write(resource_label: str, resource: dict[str, Any]) -> None:
-        try:
-            r = fhir_writer.write(resource)
-        except Exception as e:  # noqa: BLE001
-            log.exception("FHIR write failed for %s: %s", resource_label, e)
-            raise HTTPException(status_code=502, detail=f"EHR write failed for {resource_label}")
-        results.append({"resource": resource_label, "result": r})
-
-    if body.note_text:
-        _write("DocumentReference", fhir_writer.build_document_reference(patient_ref=body.patient_ref, note_text=body.note_text))
-    for c in body.conditions:
-        icd10 = c.get("icd10")
-        if not icd10:
-            raise HTTPException(status_code=400, detail="each condition requires an 'icd10' field")
-        _write("Condition", fhir_writer.build_condition(patient_ref=body.patient_ref, icd10=icd10, display=c.get("display", icd10)))
-    for a in body.allergies:
-        substance = a.get("substance")
-        if not substance:
-            raise HTTPException(status_code=400, detail="each allergy requires a 'substance' field")
-        _write("AllergyIntolerance", fhir_writer.build_allergy(patient_ref=body.patient_ref, substance_display=substance, reaction=a.get("reaction", ""), severity=a.get("severity", "moderate")))
-    for v in body.vitals:
-        loinc, display, raw_value, unit = v.get("loinc"), v.get("display"), v.get("value"), v.get("unit")
-        if not loinc or display is None or raw_value is None or unit is None:
-            raise HTTPException(status_code=400, detail="each vital requires 'loinc', 'display', 'value', and 'unit'")
-        try:
-            value = float(raw_value)
-        except (TypeError, ValueError):
-            raise HTTPException(status_code=400, detail=f"vital value must be numeric, got: {raw_value!r}")
-        _write("Observation(vital)", fhir_writer.build_observation_vital(patient_ref=body.patient_ref, code_loinc=loinc, display=display, value=value, unit=unit))
-    for s in body.social:
-        loinc, display, text = s.get("loinc"), s.get("display"), s.get("text")
-        if not loinc or display is None or text is None:
-            raise HTTPException(status_code=400, detail="each social entry requires 'loinc', 'display', and 'text'")
-        _write("Observation(social)", fhir_writer.build_observation_social(patient_ref=body.patient_ref, code_loinc=loinc, display=display, value_text=text))
-    for i in body.immunizations:
-        cvx, display = i.get("cvx"), i.get("display")
-        if not cvx or display is None:
-            raise HTTPException(status_code=400, detail="each immunization requires 'cvx' and 'display'")
-        _write("Immunization", fhir_writer.build_immunization(patient_ref=body.patient_ref, vaccine_cvx=cvx, vaccine_display=display))
-    return {"writes": results}
-
-
-@router.get("/ehr-write/local")
-def ehr_local(
-    hospital_id: str = Path(...),
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "ehr.write.list_local")
-    return {"resources": fhir_writer.list_local()}

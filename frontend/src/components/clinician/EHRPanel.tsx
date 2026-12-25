@@ -5,7 +5,7 @@ import { lookupEHR, type EHRLookupResult, type EHRRecord } from "../../lib/api";
 import { errorText } from "../../lib/errors";
 import { looksLikeSomeoneElse } from "../../lib/ehr";
 import { Doubt } from "../ehr/FindPerson";
-import { listed } from "../ehr/RecordFacts";
+import { AskAboutAllergies, listed } from "../ehr/RecordFacts";
 import { Section } from "../ui/kit";
 
 type Props = {
@@ -67,6 +67,7 @@ export function EHRPanel({ hospitalId, patientId, chart }: Props) {
             the name or insurance may be spelled differently. You can search by MRN in the EHR.
           </p>
         )}
+        {!loading && <AskAboutAllergies gaps={result?.allergies_to_ask_about} />}
         {!loading && result?.record && <RecordView r={result.record} />}
         {!loading && doubt && <Doubt>{doubt}</Doubt>}
       </div>

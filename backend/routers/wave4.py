@@ -1,5 +1,5 @@
 """Wave 4 routes — HL7 v2, multi-encounter, fax intake, sepsis bundle, patient
-search, OCR-to-eligibility, MedicationStatement write, style learning, nurse
+search, OCR-to-eligibility, style learning, nurse
 triage, TEFCA, telehealth. Messages and results have their own routers.
 """
 from __future__ import annotations
@@ -9,15 +9,16 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Path, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from lib import tenancy
 from lib.auth import audit, require_clinician
+from lib.limits import Body
+from lib.uploads import MAX_IMAGE_BYTES, read_and_validate
 from services import (
     discharge_plan,
     early_warning,
     fax_intake,
-    fhir_writer,
     hl7_v2,
     insurance_to_eligibility,
     multi_encounter,
@@ -36,7 +37,7 @@ router = APIRouter()
 
 
 # ---- HL7 v2 MDM^T02 -------------------------------------------------------------
-class Hl7MdmBody(BaseModel):
+class Hl7MdmBody(Body):
     note_text: str
     mrn: str
     family_name: str
@@ -77,7 +78,7 @@ def hl7_mdm_render(
 
 
 # ---- Multi-encounter ------------------------------------------------------------
-class StitchBody(BaseModel):
+class StitchBody(Body):
     notes: list[dict[str, Any]]
 
 
@@ -94,7 +95,7 @@ def encounter_stitch(
         raise HTTPException(status_code=400, detail=f"could not stitch encounters: {e}")
 
 
-class HuddleBody(BaseModel):
+class HuddleBody(Body):
     transcript: str
     ward_context: str = ""
 
@@ -120,15 +121,22 @@ async def fax_intake_endpoint(
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
     audit(caller, "fax.intake")
-    blob = await file.read()
+    ct = (file.content_type or "application/octet-stream").lower()
+    if ct.startswith("image/"):
+        blob = await read_and_validate(file, "image")  # comes back as a clean JPEG
+    else:
+        blob = await file.read(MAX_IMAGE_BYTES + 1)
+        if len(blob) > MAX_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="That file is too large.")
+        if "pdf" in ct and not blob.startswith(b"%PDF-"):
+            raise HTTPException(status_code=415, detail="That file isn't a PDF.")
     if not blob:
         raise HTTPException(status_code=400, detail="empty file upload")
-    ct = file.content_type or "application/octet-stream"
     try:
-        if "pdf" in ct.lower():
+        if "pdf" in ct:
             return fax_intake.parse_pdf_bytes(blob)
-        if ct.lower().startswith("image/"):
-            return fax_intake.parse_image_b64(base64.b64encode(blob).decode("ascii"), content_type=ct)
+        if ct.startswith("image/"):
+            return fax_intake.parse_image_b64(base64.b64encode(blob).decode("ascii"), content_type="image/jpeg")
         # text fallback
         text = blob.decode("utf-8", errors="ignore")
         return fax_intake.parse_text(text)
@@ -138,7 +146,7 @@ async def fax_intake_endpoint(
 
 
 # ---- Sepsis bundle --------------------------------------------------------------
-class SepsisBundleBody(BaseModel):
+class SepsisBundleBody(Body):
     sepsis_recognition_iso: str
     lactate_drawn_iso: str | None = None
     initial_lactate_value: float | None = None
@@ -165,7 +173,7 @@ def sepsis_bundle_evaluate(
         raise HTTPException(status_code=400, detail=f"invalid sepsis bundle input: {e}")
 
 
-class SepsisCohortBody(BaseModel):
+class SepsisCohortBody(Body):
     evaluations: list[dict[str, Any]]
 
 
@@ -183,7 +191,7 @@ def sepsis_bundle_cohort(
 
 
 # ---- Patient search -------------------------------------------------------------
-class PatientSearchBody(BaseModel):
+class PatientSearchBody(Body):
     text: str = Field("", max_length=120)
     age_min: int | None = Field(None, ge=0, le=130)
     age_max: int | None = Field(None, ge=0, le=130)
@@ -211,9 +219,7 @@ async def insurance_chain(
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
     audit(caller, "insurance.ocr_to_eligibility")
-    blob = await file.read()
-    if not blob:
-        raise HTTPException(status_code=400, detail="empty file upload")
+    blob = await read_and_validate(file, "image")
     try:
         return insurance_to_eligibility.chain(image_bytes=blob)
     except Exception as e:  # noqa: BLE001
@@ -221,43 +227,8 @@ async def insurance_chain(
         raise HTTPException(status_code=400, detail="could not process insurance card")
 
 
-# ---- MedicationStatement write --------------------------------------------------
-class MedReconBody(BaseModel):
-    patient_ref: str
-    medications: list[str]   # free-text or RxNorm display strings
-
-
-@router.post("/ehr-write/medication-statements")
-def med_reconciliation_write(
-    hospital_id: str = Path(...),
-    body: MedReconBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    """Write MedicationStatement resources (med reconciliation, NOT new prescriptions)."""
-    audit(caller, "ehr.write.medication_statements", patient_id=body.patient_ref)
-    if not body.medications:
-        raise HTTPException(status_code=400, detail="at least one medication is required")
-    results = []
-    for med in body.medications:
-        resource = {
-            "resourceType": "MedicationStatement",
-            "status": "active",
-            "subject": {"reference": body.patient_ref},
-            "medicationCodeableConcept": {"text": med},
-            "dateAsserted": fhir_writer._now_iso(),
-            "note": [{"text": "Reconciled via Solace, confirm before any new prescription."}],
-        }
-        try:
-            r = fhir_writer.write(resource)
-        except Exception as e:  # noqa: BLE001
-            log.exception("MedicationStatement write failed: %s", e)
-            raise HTTPException(status_code=502, detail="EHR write failed for a medication statement")
-        results.append({"resource": "MedicationStatement", "input": med, "result": r})
-    return {"writes": results}
-
-
 # ---- Style learning -------------------------------------------------------------
-class StylePairBody(BaseModel):
+class StylePairBody(Body):
     ai_draft: str
     final: str
     section: str = "full_note"
@@ -299,7 +270,7 @@ def style_export_jsonl(
 
 
 # ---- Nurse triage --------------------------------------------------------------
-class NurseTriageBody(BaseModel):
+class NurseTriageBody(Body):
     protocol_key: str
     answers: dict[str, Any]
 
@@ -327,7 +298,7 @@ def nurse_triage_list(
 
 
 # ---- TEFCA QHIN ----------------------------------------------------------------
-class TefcaQueryBody(BaseModel):
+class TefcaQueryBody(Body):
     patient_name: str
     patient_dob: str
     consent_attestation: bool = False
@@ -351,7 +322,7 @@ def tefca_query(
 
 
 # ---- Telehealth ----------------------------------------------------------------
-class TelehealthBody(BaseModel):
+class TelehealthBody(Body):
     provider: str = Field(..., max_length=20)  # doxy | zoom | teams
     room: str = Field("", max_length=120)      # Doxy.me room name, or Zoom meeting ID
     passcode: str = Field("", max_length=60)
@@ -372,7 +343,7 @@ def telehealth_session(
 
 
 # ---- Bias audits ---------------------------------------------------------------
-class EwsBiasAuditBody(BaseModel):
+class EwsBiasAuditBody(Body):
     cohort: list[dict[str, Any]]
     strata: list[str] = ["sex", "age_group", "race", "language"]
     score_fn: str = "sepsis_ews"
@@ -399,7 +370,7 @@ def early_warning_bias_audit(
         raise HTTPException(status_code=400, detail=f"invalid early-warning bias audit input: {e}")
 
 
-class SepsisBiasAuditBody(BaseModel):
+class SepsisBiasAuditBody(Body):
     encounters: list[dict[str, Any]]
     strata: list[str] = ["sex", "age_group", "race", "language"]
     disparity_threshold: float = 0.15
@@ -425,7 +396,7 @@ def sepsis_bundle_bias_audit(
 
 
 # ---- Detailed discharge plan ---------------------------------------------------
-class DetailedDischargeBody(BaseModel):
+class DetailedDischargeBody(Body):
     patient_id: str = Field("", max_length=64)  # empty when the plan is not for a checked-in patient
     condition: str = ""
     clinician_note: str = ""
@@ -464,7 +435,7 @@ def discharge_detailed_plan(
 
 
 # ---- Workup with safety check --------------------------------------------------
-class WorkupSafetyBody(BaseModel):
+class WorkupSafetyBody(Body):
     transcript: str = Field("", max_length=8000)
     esi_level: int = Field(3, ge=1, le=5)
     differential: list[dict[str, Any]] = []

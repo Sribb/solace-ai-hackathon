@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Hospital, Mail } from "lucide-react";
-import { loginClinician, requestMagicLink } from "../../lib/api";
+import { loginClinician, needsSecondStep, requestMagicLink, type SecondStep as Step } from "../../lib/api";
 import { getRuntimeConfig } from "../../lib/runtime-config";
 import { saveSession, sessionEndedBecause } from "../../lib/session";
 import { EntryLayout } from "../shell/EntryLayout";
 import { Button, CtaButton } from "../ui/Button";
 import { errorText } from "../../lib/errors";
+import { SecondStep } from "./SecondStep";
 
 const DEMO_CLINICIANS = ["Dr. Chen", "Dr. Patel", "Dr. Kim"];
 
@@ -18,6 +19,15 @@ export default function SignIn({ hospitalId }: { hospitalId: string }) {
   // The public demo has no mail service, so it offers the PIN sign-in alone.
   const { publicDemo } = getRuntimeConfig();
   const { pathname, search } = useLocation();
+  const [step, setStep] = useState<Step | null>(null);
+
+  if (step) {
+    return (
+      <EntryLayout>
+        <SecondStep hospitalId={hospitalId} step={step} onDone={saveSession} onStartOver={() => setStep(null)} />
+      </EntryLayout>
+    );
+  }
 
   return (
     <EntryLayout
@@ -48,7 +58,7 @@ export default function SignIn({ hospitalId }: { hospitalId: string }) {
         {isDemo && (
           <>
             <Divider>or use a demo PIN</Divider>
-            <PinForm hospitalId={hospitalId} />
+            <PinForm hospitalId={hospitalId} onSecondStep={setStep} />
           </>
         )}
       </div>
@@ -70,7 +80,7 @@ function Divider({ children }: { children: string }) {
   );
 }
 
-function PinForm({ hospitalId }: { hospitalId: string }) {
+function PinForm({ hospitalId, onSecondStep }: { hospitalId: string; onSecondStep: (step: Step) => void }) {
   const [name, setName] = useState(DEMO_CLINICIANS[0]);
   const [pin, setPin] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -81,7 +91,9 @@ function PinForm({ hospitalId }: { hospitalId: string }) {
     setError(null);
     setChecking(true);
     try {
-      saveSession(await loginClinician(hospitalId, name, pin));
+      const answer = await loginClinician(hospitalId, name, pin);
+      if (needsSecondStep(answer)) onSecondStep(answer);
+      else saveSession(answer);
     } catch (e) {
       const said = errorText(e, "We couldn't sign you in. Try again in a moment.");
       if ((e as { response?: { status?: number } }).response?.status === 401 || /incorrect/i.test(said)) {

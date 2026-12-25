@@ -151,26 +151,30 @@ export async function disconnect(hospitalId: string): Promise<void> {
   if (session) saveSession({ ...session, ehr: undefined });
 }
 
-/** Signs out of Solace and hands the hospital's permission back with it. */
+/** Signs out of Solace, here and on the server, and hands the hospital's permission back. */
 export function signOut(reason: string | null = null): void {
   const session = loadSession();
-  if (session?.ehr) {
-    // The hospital account stays theirs for next time. Only this sign-in ends.
-    void api
-      .delete(`/api/${session.hospital_id}/ehr/connection`, {
-        params: { forget: false },
-        headers: { Authorization: `Bearer ${session.token}` },
-      })
+  if (session) void endOnServer(session);
+  clearSession(reason);
+}
+
+async function endOnServer({ hospital_id, token, ehr }: Session): Promise<void> {
+  const headers = { Authorization: `Bearer ${token}` };
+  if (ehr) {
+    // First, because it needs the session this is about to end. The hospital account
+    // stays theirs for next time. Only this sign-in ends.
+    await api
+      .delete(`/api/${hospital_id}/ehr/connection`, { params: { forget: false }, headers })
       .catch(() => {});
   }
-  clearSession(reason);
+  await api.post(`/api/${hospital_id}/auth/logout`, {}, { headers }).catch(() => {});
 }
 
 export type FoundPerson = { fhir_id: string; name: string; dob: string; age: number | null; sex: string; mrn: string; phone: string };
 export type PersonQuery = { family: string; given: string; birth_date: string };
 
 export async function findPeople(hospitalId: string, query: PersonQuery): Promise<FoundPerson[]> {
-  const { data } = await api.get<{ people: FoundPerson[] }>(`/api/${hospitalId}/ehr/people`, { params: query });
+  const { data } = await api.post<{ people: FoundPerson[] }>(`/api/${hospitalId}/ehr/people`, query);
   return data.people;
 }
 

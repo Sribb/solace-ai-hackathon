@@ -91,7 +91,7 @@ def _burn(item: dict[str, Any]) -> None:
 
 def _fingerprint(source_ip: str | None, user_agent: str | None) -> dict[str, str]:
     """Derive binding hashes. 24-char truncation is plenty (192 bits)."""
-    ip = (source_ip or "unknown").split(",")[0].strip()  # X-Forwarded-For: client, proxy1, proxy2
+    ip = (source_ip or "unknown").strip()
     ua = (user_agent or "unknown").strip()
     key = _hmac_key()
     return {
@@ -121,18 +121,22 @@ def issue(
     return {"token": nonce, "expires_at": now + TTL_SECONDS}
 
 
-def require(
+def remember_match(item: dict[str, Any], record: dict[str, Any]) -> None:
+    """Keep which hospital record this visitor was matched to, on the server.
+
+    Their browser only ever says "yes, use it". It is never told the record's id and
+    can't choose another, so nobody can put a stranger's history on their own chart.
+    """
+    _save({**item, "match": {"id": record["id"], "source": record["source"]}})
+
+
+def check(
     hospital_id: str,
     token: str | None,
     source_ip: str | None = None,
     user_agent: str | None = None,
-) -> None:
-    """Verify the nonce AND its IP/UA binding, then atomically consume it.
-
-    Order matters: we pre-fetch to check the fingerprint, THEN mark used. A
-    mismatched-IP request does NOT burn the nonce, so the legitimate patient's
-    submission from the right device/network still succeeds.
-    """
+) -> dict[str, Any]:
+    """Verify the nonce AND its IP/UA binding, without using it up. Returns it."""
     if not token:
         _audit.record(
             clinician_id=None, clinician_name=None, action="abuse.intake_no_nonce",
@@ -194,6 +198,22 @@ def require(
             extra={"token_prefix": token[:8]},
         )
 
+    return item
+
+
+def require(
+    hospital_id: str,
+    token: str | None,
+    source_ip: str | None = None,
+    user_agent: str | None = None,
+) -> dict[str, Any]:
+    """Check the nonce, then atomically consume it. Returns it.
+
+    Order matters: we pre-fetch to check the fingerprint, THEN mark used. A
+    mismatched-IP request does NOT burn the nonce, so the legitimate patient's
+    submission from the right device/network still succeeds.
+    """
+    item = check(hospital_id, token, source_ip=source_ip, user_agent=user_agent)
     # Now atomic mark-used. If someone else already burned the nonce between our
     # GET and here, this fails cleanly.
     try:
@@ -205,3 +225,4 @@ def require(
             extra={"token_prefix": token[:8]},
         )
         raise HTTPException(status_code=403, detail="intake token already used")
+    return item

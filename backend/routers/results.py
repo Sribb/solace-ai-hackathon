@@ -4,16 +4,17 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from lib import tenancy
 from lib.auth import audit, require_clinician
+from lib.limits import Body
 from services import followups, portal_messages, result_tracking
 
 router = APIRouter()
 
 
-class ResultBody(BaseModel):
+class ResultBody(Body):
     """One lab or imaging result. A lab may send more fields; they are kept."""
     model_config = ConfigDict(extra="allow")
 
@@ -24,7 +25,7 @@ class ResultBody(BaseModel):
     flag: str | None = Field(None, max_length=20)
 
 
-class DetectBody(BaseModel):
+class DetectBody(Body):
     results: list[ResultBody] = Field(..., max_length=100)
 
 
@@ -40,7 +41,7 @@ def detect_abnormal(
     return {"checked": len(body.results), "count": len(found), "abnormal_results": found}
 
 
-class ReviewBody(BaseModel):
+class ReviewBody(Body):
     abnormal_results: list[dict[str, Any]] = Field(..., max_length=50)
     reading_level: str = "standard"
     language: str = "en"
@@ -58,7 +59,7 @@ def review(
         body.abnormal_results, reading_level=body.reading_level, language=body.language)
 
 
-class TrackBody(BaseModel):
+class TrackBody(Body):
     patient_id: str = Field(..., max_length=64)
     result: ResultBody
 
@@ -91,7 +92,7 @@ def list_tracked(
     return {"results": rows, "summary": result_tracking.summary(rows)}
 
 
-class AdvanceBody(BaseModel):
+class AdvanceBody(Body):
     to_state: str = Field(..., max_length=20)
     note: str = Field("", max_length=1000)
     patient_message: str | None = Field(None, max_length=4000)

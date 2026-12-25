@@ -4,11 +4,12 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from db import storage
 from lib import content_guard, tenancy
 from lib.auth import audit, require_clinician
+from lib.limits import Body
 from services import inbox_drafts, portal_messages
 
 router = APIRouter()
@@ -58,7 +59,7 @@ def thread(
     return {"messages": _with_draft(hospital_id, portal_messages.get_thread(hospital_id, thread_key))}
 
 
-class StartMessageBody(BaseModel):
+class StartMessageBody(Body):
     patient_id: str = Field(..., max_length=64)
     body: str = Field(..., min_length=1, max_length=4000)
 
@@ -77,7 +78,7 @@ def send(
         clinician_id=caller.get("clinician_id", "unknown"), clinician_name=caller.get("name", ""))
 
 
-class RespondBody(BaseModel):
+class RespondBody(Body):
     message_id: str = Field(..., max_length=64)
     body: str = Field(..., min_length=1, max_length=4000)
     ai_draft_status: str = Field("edited", max_length=20)
@@ -89,7 +90,7 @@ def respond(
     body: RespondBody = ...,
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
-    audit(caller, "portal.respond", patient_id=body.message_id)
+    audit(caller, "portal.respond", target_id=body.message_id)
     result = portal_messages.respond(
         body.message_id, hospital_id=hospital_id,
         clinician_id=caller.get("clinician_id", "unknown"), clinician_name=caller.get("name", ""),

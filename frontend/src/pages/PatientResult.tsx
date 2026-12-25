@@ -12,23 +12,16 @@ import { EntryLayout } from "../components/shell/EntryLayout";
 import { Logo } from "../components/ui/Logo";
 import { usePageLanguage } from "../hooks/usePageLanguage";
 import { getPublicPatient } from "../lib/api";
+import { lastVisit } from "../lib/last-visit";
 import { usePatientWords } from "../lib/patient-words";
-import type { IntakeResponse, PublicPatient } from "../types";
+import type { PublicPatient } from "../types";
 
 const POLL_MS = 15_000;
-
-function savedIntake(patientId: string): IntakeResponse | null {
-  try {
-    return JSON.parse(sessionStorage.getItem(`intake:${patientId}`) ?? "null") as IntakeResponse | null;
-  } catch {
-    return null;
-  }
-}
 
 export default function PatientResult() {
   const { hospitalId = "demo", patientId = "" } = useParams<{ hospitalId: string; patientId: string }>();
   // The phone that did the check-in can show its answer at once. Any other phone waits for the server.
-  const [fromIntake] = useState(() => savedIntake(patientId));
+  const [fromIntake] = useState(() => lastVisit(patientId));
   const [live, setLive] = useState<PublicPatient | null>(null);
   const [problem, setProblem] = useState<"missing" | "offline" | null>(null);
 

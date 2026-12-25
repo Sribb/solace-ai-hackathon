@@ -11,7 +11,7 @@ from typing import Any
 from lib import claude
 from lib.config import settings
 from lib.medical_format import format_medical_info
-from services import drug_interactions
+from services import drug_interactions, drug_names
 
 log = logging.getLogger(__name__)
 
@@ -81,13 +81,6 @@ def suggest(
         return []
 
 
-def _patient_meds(medical_info: dict[str, Any] | None) -> list[str]:
-    if not medical_info:
-        return []
-    meds = medical_info.get("medications") or []
-    return [str(m).strip() for m in meds if m and str(m).strip()]
-
-
 def _patient_allergies(medical_info: dict[str, Any] | None) -> list[str]:
     if not medical_info:
         return []
@@ -95,8 +88,10 @@ def _patient_allergies(medical_info: dict[str, Any] | None) -> list[str]:
     return [str(a).strip() for a in allergies if a and str(a).strip()]
 
 
-def warnings_for(drug: str, patient: dict[str, Any], already_prescribed: list[str]) -> list[dict[str, str]]:
-    """What the checker says about adding this one drug to this patient's chart.
+def warnings_for(drug: str, patient: dict[str, Any], already_prescribed: list[str],
+                 hospital: dict[str, Any] | None = None) -> list[dict[str, str]]:
+    """What the checker says about adding this one drug to this patient's chart, and to the
+    hospital record it is linked to (`fhir_patient_search.for_prescribing`).
 
     Problems between drugs they already take are left out: they are not news about this one.
     """
@@ -107,20 +102,38 @@ def warnings_for(drug: str, patient: dict[str, Any], already_prescribed: list[st
         except json.JSONDecodeError:
             info = {}
     found = drug_interactions.check(
-        [*_patient_meds(info), *already_prescribed, drug],
+        [*drug_names.taking(info), *already_prescribed, drug],
         allergies=_patient_allergies(info),
         egfr=info.get("egfr") or info.get("crcl"),
         child_pugh=info.get("child_pugh"),
     )
-    new = drug_interactions._canon(drug)
+    out = _about(drug, found, ("drug_allergy", "drug_drug", "renal", "hepatic", "duplicate_therapy"))
+    if hospital is None:
+        return out
+    for allergy in hospital["allergies"]:
+        hits = drug_interactions.check([drug], [allergy])["drug_allergy"]
+        if hits:
+            out.append({"severity": hits[0]["severity"], "text": f"Allergy in their hospital record: {allergy}"})
+    theirs = drug_interactions.check([*hospital["medications"], drug])
+    known = {w["text"] for w in out}
+    out += [{**w, "text": f"{w['text']} (from their hospital record)"}
+            for w in _about(drug, theirs, ("drug_drug", "duplicate_therapy")) if w["text"] not in known]
+    if hospital["unread"]:
+        lists = " and ".join({"allergies": "allergies", "medications": "medicines"}[name] for name in hospital["unread"])
+        out.append({"severity": "moderate", "text": f"We couldn't read all the {lists} in their hospital record. Check there first."})
+    return out
+
+
+def _about(drug: str, found: dict[str, Any], kinds: tuple[str, ...]) -> list[dict[str, str]]:
+    new = set(drug_names.medicines(drug))
     out: list[dict[str, str]] = []
-    for kind in ("drug_allergy", "drug_drug", "renal", "hepatic", "duplicate_therapy"):
+    for kind in kinds:
         for alert in found[kind]:
             involved = [alert.get("a"), alert.get("b"), alert.get("med"), *(alert.get("members") or [])]
-            if new not in involved:
+            if not new & set(involved):
                 continue
             reason = str(alert.get("reason") or alert.get("guidance") or "").strip()
-            other = next((x for x in involved if x and x != new), "")
+            other = next((x for x in involved if x and x not in new), "")
             lead = {"drug_allergy": "Allergy on the chart", "drug_drug": f"With {other}",
                     "renal": "Kidney function", "hepatic": "Liver function",
                     "duplicate_therapy": f"Same kind of drug as {other}" if other else "Same kind of drug twice"}[kind]
@@ -163,7 +176,7 @@ def _apply_interaction_checks(
     if not suggestions:
         return suggestions
 
-    patient_meds = _patient_meds(medical_info)
+    patient_meds = drug_names.taking(medical_info)
     allergies = _patient_allergies(medical_info)
     egfr = None
     child_pugh = None
@@ -184,20 +197,20 @@ def _apply_interaction_checks(
                 complaint=transcript,
             )
         except Exception as e:  # never let a check failure drop a suggestion
-            log.exception("Interaction check failed for %s: %s", drug, e)
+            log.exception("Interaction check failed for a suggested medicine: %s", e)
             continue
 
-        drug_canon = drug_interactions._canon(drug)
+        new = set(drug_names.medicines(drug))
         lines: list[str] = []
         for alert in result.get("drug_drug", []):
-            if drug_canon in (alert.get("a"), alert.get("b")):
+            if new & {alert.get("a"), alert.get("b")}:
                 lines.append(_format_alert(alert))
         for category in ("drug_allergy", "renal", "hepatic"):
             for alert in result.get(category, []):
-                if alert.get("med") == drug_canon:
+                if alert.get("med") in new:
                     lines.append(_format_alert(alert))
         for alert in result.get("duplicate_therapy", []):
-            if drug_canon in (alert.get("members") or []):
+            if new & set(alert.get("members") or []):
                 lines.append(_format_alert(alert))
 
         if lines:

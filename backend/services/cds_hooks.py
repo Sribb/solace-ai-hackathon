@@ -31,12 +31,16 @@ import uuid
 from datetime import date, datetime
 from typing import Any
 
+from lib import site_links
 from services import differential, drug_interactions, hedis
 
 log = logging.getLogger(__name__)
 
 
-SOLACE_BASE = "https://solace.d2gsbjipp9quan.amplifyapp.com"
+def _site() -> str:
+    """This Solace's own address, for the links on a card."""
+    return next(iter(site_links.trusted_sites()), "")
+
 
 # CDS Hooks 2.0 card indicator vocabulary.
 _INDICATORS = ("info", "warning", "critical")
@@ -184,7 +188,7 @@ def _truncate_summary(summary: str) -> str:
 
 def _smart_link(label: str, path: str) -> dict[str, Any]:
     """A SMART app launch link back into Solace (link.type == 'smart')."""
-    return {"label": label, "url": f"{SOLACE_BASE}{path}", "type": "smart"}
+    return {"label": label, "url": f"{_site()}{path}", "type": "smart"}
 
 
 def _card(
@@ -207,7 +211,7 @@ def _card(
         "detail": detail,
         "source": {
             "label": "Solace AI",
-            "url": SOLACE_BASE,
+            "url": _site(),
         },
         "links": [_smart_link(link_label, link_path)],
     }
@@ -565,7 +569,7 @@ def order_sign(*, hook_request: dict[str, Any], hospital_id: str = "demo") -> di
                     "conflict. Resolve the conflict or document an override "
                     "reason before signing."
                 ),
-                "source": {"label": "Solace AI", "url": SOLACE_BASE},
+                "source": {"label": "Solace AI", "url": _site()},
                 "links": [_smart_link("Resolve in Solace", f"/{hospital_id}/clinician")],
                 "suggestions": [cancel],
                 "selectionBehavior": "any",

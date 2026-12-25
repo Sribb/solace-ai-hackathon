@@ -1,20 +1,21 @@
 # The public demo's backend on Vercel (SOLACE_MODE=hosted). Vercel allows 500 MB
 # unpacked and the models take 85 MB of that, so nothing AWS-only is in here.
-fastapi==0.115.0
-starlette==0.38.6
+fastapi==0.168.4
+starlette==1.11.2
 mangum==0.17.0
-pydantic==2.9.2
+pydantic==2.14.4
 pydantic-settings==2.5.2
-python-multipart==0.0.10
-python-dotenv==1.0.1
-typing-extensions==4.12.2
+python-multipart==0.0.37
+python-dotenv==1.2.4
+typing-extensions==4.16.0
 httpx==0.27.2
 anthropic==0.39.0
-PyJWT==2.10.1
+PyJWT==2.15.1
+cryptography==51.0.1
 bcrypt==4.2.0
-Pillow==11.0.0
+Pillow==13.0.0
 reportlab==4.2.5
-requests==2.32.3
+requests==2.34.2
 lightgbm==4.5.0
 scikit-learn==1.5.2
 pandas==2.2.3

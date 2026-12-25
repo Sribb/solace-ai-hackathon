@@ -95,7 +95,8 @@ def record_override(
         "notes": notes,
     }
     _OVERRIDES.append(entry)
-    log.info("ai_override %s", entry)
+    # Never the entry itself: notes are the clinician's words about a patient.
+    log.info("ai_override purpose=%s model=%s decision=%s", purpose, model_name, decision)
 
 
 def overrides(hospital_id: str | None = None, *, limit: int = 200) -> list[dict[str, Any]]:

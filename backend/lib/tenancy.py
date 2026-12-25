@@ -21,17 +21,73 @@ patient belonging to a different hospital, and the response carried
 ``hospital_id: <the other hospital>`` in the payload — the data knew, and nothing
 looked. Verified by driving it, not by reading it.
 
-So the check lives here, and ``tests/test_tenant_isolation.py`` walks the router
+So the check lives here, and it is made twice. Every request under
+``/api/{hospital_id}`` is tied to that hospital before its route runs (``scope``),
+and the patient store itself refuses rows from any other one (``mine``). A route
+that forgets to ask still gets nothing.  ``tests/test_tenant_isolation.py`` walks the router
 package asserting every clinician route that resolves a patient goes through it.
 """
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Path
 
 log = logging.getLogger(__name__)
+
+_acting: ContextVar[str | None] = ContextVar("acting_hospital", default=None)
+_caller: ContextVar[dict[str, Any] | None] = ContextVar("acting_caller", default=None)
+
+
+@contextmanager
+def fresh():
+    """Nothing carried over from the last request this task handled."""
+    hospital, caller = _acting.set(None), _caller.set(None)
+    try:
+        yield
+    finally:
+        _acting.reset(hospital)
+        _caller.reset(caller)
+
+
+async def scope(hospital_id: str = Path(..., max_length=64)) -> None:
+    """Ties this request to the hospital in its address. On every hospital's routes."""
+    _acting.set(hospital_id)
+
+
+def signed_in(caller: dict[str, Any]) -> None:
+    """Remember who is asking, so a refusal further down can name them."""
+    _caller.set(caller)
+
+
+def caller() -> dict[str, Any] | None:
+    return _caller.get()
+
+
+def same_hospital(hospital_id: str | None, *, record_id: str = "") -> bool:
+    """May this request touch something of this hospital's? True outside a request."""
+    acting = _acting.get()
+    if acting is None or hospital_id == acting:
+        return True
+    log.warning("cross-tenant access refused in the store")
+    _audit_refusal(record_id, acting)
+    return False
+
+
+def scoped() -> bool:
+    return _acting.get() is not None
+
+
+def mine(row: dict[str, Any], *, record_id: str = "") -> bool:
+    return same_hospital(row.get("hospital_id"), record_id=record_id)
+
+
+def must_be_mine(row: dict[str, Any], *, record_id: str = "") -> None:
+    if not mine(row, record_id=record_id):
+        raise HTTPException(status_code=404, detail="patient not found")
 
 
 def require_patient(patient_id: str, hospital_id: str) -> dict[str, Any]:
@@ -50,10 +106,7 @@ def require_patient(patient_id: str, hospital_id: str) -> dict[str, Any]:
             # Worth a line: a valid clinician asked for a real patient belonging
             # to someone else. Usually a stale tab or a mistyped id, occasionally
             # not, and either way nobody can look into it later if it is silent.
-            log.warning(
-                "cross-tenant patient access refused: hospital=%s patient=%s",
-                hospital_id, patient_id,
-            )
+            log.warning("cross-tenant patient access refused: hospital=%s", hospital_id)
             _audit_refusal(patient_id, hospital_id)
         raise HTTPException(status_code=404, detail="patient not found")
     return patient
@@ -74,12 +127,15 @@ def belongs_to(record: dict[str, Any] | None, hospital_id: str) -> bool:
 def _audit_refusal(patient_id: str, hospital_id: str) -> None:
     from lib import audit as _audit  # noqa: PLC0415
 
+    who = _caller.get() or {}
     try:
         _audit.record(
-            clinician_id=None,
-            clinician_name=None,
+            clinician_id=who.get("clinician_id"),
+            clinician_name=who.get("name"),
             action="abuse.cross_tenant_patient_access",
-            source_ip=None,
+            hospital_id=hospital_id,
+            source_ip=who.get("source_ip"),
+            request_id=who.get("request_id"),
             status_code=404,
             extra={"requested_patient_id": patient_id, "acting_hospital_id": hospital_id},
         )

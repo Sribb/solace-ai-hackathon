@@ -257,6 +257,8 @@ export type PatientDetail = PatientSummary & {
   ehr_fhir_id?: string | null;
   /** Which record system that id belongs to. Ids repeat from one hospital to the next. */
   ehr_home?: string | null;
+  /** The hospital's own record number, once someone links the chart. */
+  ehr_mrn?: string | null;
 };
 
 export type PublicPatient = {

@@ -20,28 +20,18 @@ import re
 import secrets
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import Field
 
 from db import storage
-from lib import accounts, audit as _audit, blocklist, quota
+from lib import accounts, audit as _audit, blocklist, client_ip, quota, site_links
 from lib.config import settings
+from lib.limits import Body
 from services import email as email_service
 
 log = logging.getLogger(__name__)
 
 router = APIRouter()
 
-
-def _frontend_base(request: Request | None) -> str:
-    """Origin the emailed link points at: configured app_base_url, else the
-    request's own Origin/Referer (the landing page that called provision)."""
-    if settings.app_base_url:
-        return settings.app_base_url.rstrip("/")
-    if request is not None:
-        origin = request.headers.get("origin") or request.headers.get("referer")
-        if origin:
-            return origin.split("/clinicians")[0].rstrip("/")
-    return ""
 
 # Reserved slugs — these collide with fixed frontend/API paths or the demo
 # workspace, so a provisioned hospital may never claim them.
@@ -54,13 +44,13 @@ _SLUG_MAX_LEN = 40
 _SLUG_MIN_LEN = 3
 
 
-class ProvisionHospitalBody(BaseModel):
-    name: str
-    requested_slug: str | None = None
+class ProvisionHospitalBody(Body):
+    name: str = Field(..., max_length=120)
+    requested_slug: str | None = Field(None, max_length=120)
     # The person provisioning becomes the workspace's first admin. Optional so
     # the legacy "just give me a workspace" flow still works.
-    admin_email: str | None = None
-    admin_name: str | None = None
+    admin_email: str | None = Field(None, max_length=254)
+    admin_name: str | None = Field(None, max_length=120)
 
 
 def _slugify(text: str) -> str:
@@ -114,15 +104,7 @@ def provision_hospital(body: ProvisionHospitalBody | None = None, request: Reque
             detail="New workspaces are off in the public demo. Open the demo workspace instead.",
         )
 
-    source_ip = None
-    user_agent = None
-    if request is not None:
-        source_ip = request.headers.get(
-            "x-forwarded-for", request.client.host if request.client else None
-        )
-        user_agent = request.headers.get("user-agent")
-
-    identity = quota.identity_of(source_ip, user_agent)
+    source_ip, user_agent, identity = client_ip.caller(request)
     blocklist.enforce(identity, source_ip=source_ip)
     quota.check_and_consume(identity, "hospitals.provision", source_ip=source_ip)
 
@@ -134,6 +116,9 @@ def provision_hospital(body: ProvisionHospitalBody | None = None, request: Reque
             detail="Workspace name must contain at least 3 letters or digits.",
         )
 
+    admin_email = (body.admin_email or "").strip()
+    # Before the workspace exists, so a missing setting cannot strand one with no admin.
+    site = site_links.frontend_base() if admin_email else ""
     slug = _unique_slug(base)
 
     storage.put_hospital(
@@ -151,7 +136,6 @@ def provision_hospital(body: ProvisionHospitalBody | None = None, request: Reque
     # The creator becomes the first admin. We mint their account and email a
     # single-use sign-in link so they land in the onboarding wizard.
     admin_invited = False
-    admin_email = (body.admin_email or "").strip()
     if admin_email:
         accounts.create_clinician(
             hospital_id=slug,
@@ -160,7 +144,7 @@ def provision_hospital(body: ProvisionHospitalBody | None = None, request: Reque
             role="admin",
         )
         raw = accounts.issue_magic_token(hospital_id=slug, email=admin_email, purpose="login")
-        link = f"{_frontend_base(request)}/h/{slug}/auth/verify?token={raw}"
+        link = f"{site}/h/{slug}/auth/verify?token={raw}"
         send_result = email_service.send_magic_link(
             to=admin_email, link=link, hospital_name=body.name.strip(), purpose="login"
         )
@@ -185,5 +169,5 @@ def provision_hospital(body: ProvisionHospitalBody | None = None, request: Reque
     }
     # Dev/sandbox only: surface the admin's sign-in link so the flow is followable.
     if admin_invited and settings.email_dev_echo:
-        resp["admin_dev_link"] = f"{_frontend_base(request)}/h/{slug}/auth/verify?token={raw}"
+        resp["admin_dev_link"] = f"{site}/h/{slug}/auth/verify?token={raw}"
     return resp

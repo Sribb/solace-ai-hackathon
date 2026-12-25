@@ -1,8 +1,7 @@
-import type { IdentityLookupResult } from "./api";
 import { t } from "./i18n";
 import type { InsuranceFields, MedicalInfo } from "../types";
 
-export const CONSENT_VERSION = "1.0";
+export const CONSENT_VERSION = "1.1";
 
 export type FollowupAnswer = { id: string; question: string; answer: string };
 
@@ -15,7 +14,8 @@ export type CheckIn = {
   consent: boolean;
   /** The same key on every try, so a retry can never check someone in twice. */
   key: string;
-  record: IdentityLookupResult | null;
+  /** They said the hospital record we found is theirs. */
+  useRecord: boolean;
 };
 
 export async function checkInForm(c: CheckIn, transcript: string, answers: FollowupAnswer[], token: string | null): Promise<FormData> {
@@ -30,13 +30,7 @@ export async function checkInForm(c: CheckIn, transcript: string, answers: Follo
   form.append("consent_granted", c.consent ? "true" : "false");
   form.append("consent_version", CONSENT_VERSION);
   form.append("preferred_language", c.language);
-  // Send the matched record's id along, so the clinician opens that same record.
-  const matched = c.record?.matched ? c.record.ehr_record : null;
-  const recordId = matched?.fhir_id || matched?.mrn;
-  if (matched && recordId) {
-    form.append("ehr_fhir_id", recordId);
-    form.append("ehr_match_source", matched.source || "fhir");
-  }
+  if (c.useRecord) form.append("use_matched_record", "true");
   if (c.photo) {
     const { resizeImageIfNeeded } = await import("./image");
     form.append("image_file", await resizeImageIfNeeded(c.photo));

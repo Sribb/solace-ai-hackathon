@@ -45,7 +45,7 @@ BACKEND = pathlib.Path(__file__).resolve().parents[1]
 ROUTERS = BACKEND / "routers"
 
 _AUTH_HINTS = (
-    "require_clinician", "current_clinician", "require_auth", "clinician",
+    "require_clinician", "require_manager", "require_prescriber", "require_admin", "current_clinician", "require_auth", "clinician",
     "require_admin", "verify_token", "get_current",
 )
 
@@ -61,13 +61,6 @@ _PATIENT_DATA = (
 # Public routes that touch patient data and do not throttle, with the reason.
 # Every entry is a decision someone has to defend in review.
 ALLOWED_UNTHROTTLED: dict[str, str] = {
-    "voice:/status": (
-        "Twilio call-status callback, not a caller-reachable endpoint. Reads no "
-        "patient content and takes no argument an attacker gains from: it marks "
-        "a session ended. Forging one ends a call early, which is a nuisance "
-        "the blocklist would not prevent either, since Twilio's own IPs would "
-        "be the identity being counted."
-    ),
     "cds_hooks_router:/cds-services": (
         "Static service discovery. Returns our capability list and no patient "
         "data."

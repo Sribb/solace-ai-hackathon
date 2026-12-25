@@ -11,7 +11,10 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
+from fastapi import HTTPException
+
 from db import shared_store
+from lib import tenancy
 from lib.acuity import current_esi
 from lib.config import settings
 
@@ -113,6 +116,7 @@ def slug_exists(slug: str) -> bool:
 
 # ---- Patient helpers ----------------------------------------------------------------
 def put_patient(patient: dict[str, Any]) -> None:
+    tenancy.must_be_mine(patient, record_id=patient.get("patient_id", ""))
     patient.setdefault("created_at", _now_iso())
     patient.setdefault("ttl", _default_ttl())
     if settings.solace_mode == "aws":
@@ -123,17 +127,22 @@ def put_patient(patient: dict[str, Any]) -> None:
 
 
 def get_patient(patient_id: str) -> dict[str, Any] | None:
+    """One patient, or None if there is none or they are another hospital's."""
     if settings.solace_mode == "aws":
-        return _ddb_get_patient(patient_id)
-    return shared_store.get("patient", patient_id)
+        found = _ddb_get_patient(patient_id)
+    else:
+        found = shared_store.get("patient", patient_id)
+    return found if found and tenancy.mine(found, record_id=patient_id) else None
 
 
 def update_patient(patient_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
-    if settings.solace_mode == "aws":
-        return _ddb_update_patient(patient_id, updates)
-    existing = shared_store.get("patient", patient_id)
+    # Reads first in both modes. DynamoDB would otherwise make a new, nameless patient
+    # out of an id it has never seen, and change another hospital's without a word.
+    existing = get_patient(patient_id)
     if not existing:
         return None
+    if settings.solace_mode == "aws":
+        return _ddb_update_patient(patient_id, updates, hospital_id=existing["hospital_id"])
     existing.update(updates)
     shared_store.put("patient", patient_id, existing, ttl=_seconds_left(existing))
     return existing
@@ -156,6 +165,8 @@ def clear_patient_work(patient_id: str, fields: list[str]) -> None:
 
 
 def list_patients_for_hospital(hospital_id: str, status: str | None = None) -> list[dict[str, Any]]:
+    if not tenancy.same_hospital(hospital_id):
+        return []
     if settings.solace_mode == "aws":
         rows = _ddb_query_patients_by_hospital(hospital_id)
     else:
@@ -186,14 +197,31 @@ def _ddb_put_hospital(hospital: dict[str, Any]) -> None:
 def _ddb_get_patient(patient_id: str) -> dict[str, Any] | None:
     resp = _boto_table(settings.dynamodb_table_patients).get_item(Key={"patient_id": patient_id})
     item = resp.get("Item")
-    return _from_ddb(item) if item else None
+    return next(iter(_kept([_from_ddb(item)])), None) if item else None
+
+
+def _kept(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """AWS can take days to delete a record after its time is up. Until then, don't show it."""
+    now = time.time()
+    return [r for r in rows if not r.get("ttl") or int(r["ttl"]) > now]
+
+
+def _all_rows(table: str, **query: Any) -> list[dict[str, Any]]:
+    """Every page of an answer. AWS sends 1 MB at a time, and a missing page is a missing patient."""
+    source, rows = _boto_table(table), []
+    while True:
+        resp = source.query(**query)
+        rows += [_from_ddb(i) for i in resp.get("Items", [])]
+        if not resp.get("LastEvaluatedKey"):
+            return _kept(rows)
+        query["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
 
 
 def _ddb_put_patient(patient: dict[str, Any]) -> None:
     _boto_table(settings.dynamodb_table_patients).put_item(Item=_to_ddb(patient))
 
 
-def _ddb_update_patient(patient_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+def _ddb_update_patient(patient_id: str, updates: dict[str, Any], *, hospital_id: str) -> dict[str, Any] | None:
     cleaned = _to_ddb(updates)
     expr = "SET " + ", ".join(f"#{i}=:{i}" for i in range(len(cleaned)))
     names = {f"#{i}": k for i, k in enumerate(cleaned.keys())}
@@ -201,24 +229,36 @@ def _ddb_update_patient(patient_id: str, updates: dict[str, Any]) -> dict[str, A
     resp = _boto_table(settings.dynamodb_table_patients).update_item(
         Key={"patient_id": patient_id},
         UpdateExpression=expr,
+        ConditionExpression="hospital_id = :mine",
         ExpressionAttributeNames=names,
-        ExpressionAttributeValues=values,
+        ExpressionAttributeValues={**values, ":mine": hospital_id},
         ReturnValues="ALL_NEW",
     )
     return _from_ddb(resp.get("Attributes"))
 
 
 def _ddb_query_patients_by_hospital(hospital_id: str) -> list[dict[str, Any]]:
-    resp = _boto_table(settings.dynamodb_table_patients).query(
+    return _all_rows(
+        settings.dynamodb_table_patients,
         IndexName="hospital_id-created_at-index",
         KeyConditionExpression="hospital_id = :h",
         ExpressionAttributeValues={":h": hospital_id},
     )
-    return [_from_ddb(i) for i in resp.get("Items", [])]
+
+
+def _my_patient(patient_id: str) -> bool:
+    """Notes and prescriptions belong to whichever hospital the patient does."""
+    return not tenancy.scoped() or get_patient(patient_id) is not None
+
+
+def _must_be_my_patient(record: dict[str, Any]) -> None:
+    if not _my_patient(record["patient_id"]):
+        raise HTTPException(status_code=404, detail="patient not found")
 
 
 # ---- Prescription helpers -----------------------------------------------------------
 def add_prescription(record: dict[str, Any]) -> None:
+    _must_be_my_patient(record)
     record.setdefault("ttl", _default_ttl())
     if settings.solace_mode == "aws":
         _boto_table(settings.dynamodb_table_prescriptions).put_item(Item=_to_ddb(record))
@@ -227,12 +267,14 @@ def add_prescription(record: dict[str, Any]) -> None:
 
 
 def list_prescriptions(patient_id: str) -> list[dict[str, Any]]:
+    if not _my_patient(patient_id):
+        return []
     if settings.solace_mode == "aws":
-        resp = _boto_table(settings.dynamodb_table_prescriptions).query(
+        items = _all_rows(
+            settings.dynamodb_table_prescriptions,
             KeyConditionExpression="patient_id = :p",
             ExpressionAttributeValues={":p": patient_id},
         )
-        items = [_from_ddb(i) for i in resp.get("Items", [])]
         items.sort(key=lambda r: r.get("created_at", ""))
         return items
     return shared_store.in_group("prescription", patient_id)
@@ -240,6 +282,7 @@ def list_prescriptions(patient_id: str) -> list[dict[str, Any]]:
 
 # ---- Clinician note helpers ---------------------------------------------------------
 def add_note(record: dict[str, Any]) -> None:
+    _must_be_my_patient(record)
     record.setdefault("ttl", _default_ttl())
     if settings.solace_mode == "aws":
         _boto_table(settings.dynamodb_table_notes).put_item(Item=_to_ddb(record))
@@ -248,12 +291,14 @@ def add_note(record: dict[str, Any]) -> None:
 
 
 def list_notes(patient_id: str) -> list[dict[str, Any]]:
+    if not _my_patient(patient_id):
+        return []
     if settings.solace_mode == "aws":
-        resp = _boto_table(settings.dynamodb_table_notes).query(
+        items = _all_rows(
+            settings.dynamodb_table_notes,
             KeyConditionExpression="patient_id = :p",
             ExpressionAttributeValues={":p": patient_id},
         )
-        items = [_from_ddb(i) for i in resp.get("Items", [])]
         items.sort(key=lambda r: r.get("created_at", ""))
         return items
     return shared_store.in_group("note", patient_id)
@@ -264,6 +309,7 @@ APPOINTMENTS_TABLE = "solace-appointments"
 
 
 def add_appointment(record: dict[str, Any]) -> None:
+    tenancy.must_be_mine(record)
     record.setdefault("created_at", _now_iso())
     record.setdefault("ttl", int(time.time()) + 30 * 86400)  # 30d
     if settings.solace_mode == "aws":
@@ -310,6 +356,8 @@ def cancel_appointment(confirmation_code: str, *, hospital_id: str) -> bool:
 
 
 def list_appointments(*, hospital_id: str) -> list[dict[str, Any]]:
+    if not tenancy.same_hospital(hospital_id):
+        return []
     if settings.solace_mode == "aws":
         try:
             from boto3.dynamodb.conditions import Key  # noqa: PLC0415
@@ -319,7 +367,7 @@ def list_appointments(*, hospital_id: str) -> list[dict[str, Any]]:
                 ScanIndexForward=False,
                 Limit=50,
             )
-            return [_from_ddb(i) for i in resp.get("Items", [])]
+            return _kept([_from_ddb(i) for i in resp.get("Items", [])])
         except Exception as e:  # noqa: BLE001
             log.warning("appointment list failed: %s", e)
             return []

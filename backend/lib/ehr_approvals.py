@@ -28,7 +28,6 @@ class Approval:
     wait: str = UNSAID
     watch: str = ""  # what could stop it
     mail_to: str = ""
-    spelled: str = "v2"  # which spelling of permissions to register
     stays: str = "offline_access"  # the renewal permission to register
     no_profile: bool = False
 
@@ -52,7 +51,7 @@ APPROVALS: dict[str, Approval] = {
          "Paste the addresses, answers and permissions below."),
         "It sends Oracle Health a service request to add Solace's client ID.",
         cost="Free to connect. Oracle's paid review and marketplace listing are optional.", wait="The test system works right away",
-        spelled="v1", stays="online_access",
+        stays="online_access",
     ),
     "altera": Approval(
         "online", "https://developer.adp.ahcentral.com/",
@@ -61,7 +60,7 @@ APPROVALS: dict[str, Approval] = {
          "Paste the addresses, answers and permissions below. Leave the permissions on version 1.",
          "Test it on their test system, then choose Request Production Access."),
         "It licenses Solace in Altera's License Management Portal.",
-        wait="The test ID and secret come right away", spelled="v1",
+        wait="The test ID and secret come right away",
     ),
     "veradigm": Approval(
         "online", "https://developer.veradigm.com/",
@@ -70,6 +69,8 @@ APPROVALS: dict[str, Approval] = {
          "Paste the addresses, answers and permissions below. Use version 2 for all of them.",
          "Test it, then choose Request Production Access."),
         "It licenses Solace in Veradigm's License Management Portal.",
+        watch="Its agreement asks for proof of cyber insurance within 30 days, a written security program and yearly "
+        "evidence. Certifying an app costs $3,000, but apps that only use the certified patient-data API don't need it.",
     ),
     "practicefusion": Approval(
         "online", "https://pfpds.practicefusion.com/s/Registration",
@@ -79,22 +80,26 @@ APPROVALS: dict[str, Approval] = {
     ),
     "greenway": Approval(
         "online", "https://devplatform.greenwayhealth.com/developer/registration",
-        ("Register and accept the terms. A PIN comes by email.", "Choose Add App. Pick Standalone, Confidential, and the permissions for multiple patients.",
-         "Paste the addresses, answers and permissions below.", "Turn on Production and choose Submit for Review."),
+        ("Register and accept the terms. A PIN comes by email.", "Choose Add App. Pick Provider, Intergy and Prime Suite.",
+         "In Technical Details pick Standalone Web, Confidential, Secret, Online and Patient Population. Tick the records listed below.",
+         "Fill in General Information and choose Register.", "Turn on Production, paste both addresses, and choose Submit for Review."),
         "Its clinicians sign in and allow Solace.",
-        cost="No fees right now", watch="There is no test system.", spelled="v1", stays="online_access",
+        cost="No fees right now", stays="online_access",
+        watch="There is no test system. Once approved, Greenway lists Solace in its public App Gallery.",
     ),
     "modmed": Approval(
         "online", "https://portal.api.modmed.com/docs/register-to-become-a-modmed-certified-fhir-api-vendor",
-        ("Choose Register Now.", "Pick Provider app and Confidential.", "Paste the addresses, answers and permissions below."),
+        ("Ask ModMed for a vendor login. Register Now opens a sign-in page with no way to join.",
+         "Pick Provider app and Confidential.", "Paste the addresses, answers and permissions below."),
         "A clinician signs in once from Solace. ModMed then adds a Solace link inside the chart.",
         watch="There is no test system.", stays="online_access",
     ),
     "ecw": Approval(
         "online", "https://fhir.eclinicalworks.com/ecwopendev/global/signup",
-        ("Sign up and register a new app.", "Pick Provider and Confidential.", "Paste the addresses, answers and permissions below.",
-         "eClinicalWorks reviews it, then gives the client ID."),
-        "It turns Solace on for its practice.",
+        ("Sign up and register a new app.", "Pick Provider, Standalone Launch, Confidential and Symmetric.",
+         "Paste the addresses, answers and permissions below.",
+         "Test it on their test practice, then choose Publish to Production."),
+        "It turns Solace on for its practice.", wait="The test ID and secret come right away",
         watch="Adding notes needs a separate contract, so Solace asks only to read.",
     ),
     "athena": Approval(
@@ -106,10 +111,10 @@ APPROVALS: dict[str, Approval] = {
         stays="",
     ),
     "trubridge": Approval(
-        "online", "https://fhir-developer.plt.trubridge.com/",
-        ("Make a developer account and accept the terms.", "Register the app with the addresses, answers and permissions below."),
-        "It allows Solace for its hospital.",
-        watch="The steps only show after signing in, so they could differ from these.", stays="online_access",
+        "email", "https://fhir-developer.plt.trubridge.com/",
+        ("Read its terms. Whoever sends the email must be 18 or older and allowed to sign for the business.", "Send the email below."),
+        "The hospital approves Solace in writing. TruBridge then turns it on there.",
+        cost="Free to test. TruBridge may charge the hospital.", mail_to="interoperability@trubridge.com", stays="online_access",
     ),
     "canvas": Approval(
         "email", "https://docs.canvasmedical.com/api/developer-access/",
@@ -146,7 +151,7 @@ APPROVALS: dict[str, Approval] = {
         ("Fill in the request form and accept the agreement they email.", "Send them a Google account and the redirect address below.",
          "They set up a short call and give you the test ID and secret."),
         "It registers Solace itself. MEDITECH has no shared ID across hospitals.",
-        watch="In December 2026 its test system was down for maintenance.", spelled="v1", stays="online_access",
+        watch="In December 2026 its test system was down for maintenance.", stays="online_access",
     ),
     "pointclickcare": Approval(
         "ask", "https://marketplace.pointclickcare.com/s/data-access-and-partnership-inquiries",
@@ -160,7 +165,7 @@ APPROVALS: dict[str, Approval] = {
         ("Don't use its public developer sign-up. Those terms only allow apps that patients use.",
          "Send the message below, or have a MEDHOST hospital send it for you."),
         "It asks MEDHOST to allow Solace.",
-        watch="MEDHOST hasn't published a route for clinician apps, so this one could be refused.", spelled="v1", no_profile=True,
+        watch="MEDHOST hasn't published a route for clinician apps, so this one could be refused.", no_profile=True,
     ),
 }
 
@@ -173,9 +178,9 @@ def _adds(vendor_id: str) -> str:
 def permissions(vendor_id: str) -> str:
     """Everything Solace may ask this system for, from its own page or from inside a chart."""
     a, how = APPROVALS[vendor_id], for_vendor(vendor_id)
-    read, add = ("read", "write") if a.spelled == "v1" else ("rs", "c")
+    read, add = ("read", "write") if how.spelling == "v1" else ("rs", "c")
     kinds = ("Patient", "AllergyIntolerance", "MedicationRequest", "Condition", "Encounter", "Practitioner")
-    basics = ["openid", "fhirUser", *([] if a.no_profile else ["profile"]), "launch", *how.also, *how.also_in_chart, *([a.stays] if a.stays else [])]
+    basics = ["openid", "fhirUser", *([] if a.no_profile or how.no_profile else ["profile"]), "launch", *how.also, *how.also_in_chart, *([a.stays] if a.stays else [])]
     return " ".join(basics + [f"user/{k}.{read}" for k in kinds] + [f"user/{k}.{add}" for k in how.saves])
 
 
@@ -207,7 +212,8 @@ _WHO = "[your full name]\n[your role]\n[registered business name]\n[your email]\
 _ASKS_ALSO = {
     "canvas": "Registered business name: [business name]\nBusiness registration number: [number]\nTechnical contact: [name and email]\n",
     "curemd": "Application type: Provider facing\nOperating system: Web\nAudience: Provider\nUse: Provider Care Coordination\nClient type: Confidential\n"
-              "HIPAA: Yes\nAttestation: Solace keeps its client secret on its server. It is never sent to a browser.\n",
+              "HIPAA: Solace would work as the clinic's business associate. It has not handled real patient records yet, and its written risk "
+              "analysis is still being finished.\nAttestation: Solace keeps its client secret on its server. It is never sent to a browser.\n",
     "drchrono": f"Logout address: {APP}/clinicians\n",
 }
 

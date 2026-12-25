@@ -5,17 +5,20 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from mangum import Mangum
 
 from lib.config import (
+    assert_ai_is_covered,
     assert_signing_key_present,
     harden_for_deployment,
     hydrate_from_secrets_manager,
     settings,
 )
+from lib import site_links, tenancy
+from lib.http_safety import HttpSafety
 from db import storage
 from routers import (
     admin, appointments, auth, care_ops, cds_hooks_router, clinical_ai, ehr, ehr_auth, ehr_connection,
@@ -40,6 +43,7 @@ log = logging.getLogger("solace")
 log.info("Solace starting in %s mode", settings.solace_mode)
 hydrate_from_secrets_manager()
 harden_for_deployment()
+assert_ai_is_covered()
 # SEC-001: the clinician signing key lives in a different secret and was
 # fetched lazily on first login, so a missing one surfaced as a 500 for the
 # first clinician of the day rather than as a failure to deploy.
@@ -57,42 +61,16 @@ if settings.solace_mode == "hosted":
     # Serverless hosts may skip lifespan, and every route needs this record.
     storage.seed_demo_hospital()
 
-app = FastAPI(title="Solace API", version="0.1.0", lifespan=lifespan)
+# The API's help pages list every route, so they stay on a developer's machine.
+_help = {} if settings.solace_mode == "local" else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+app = FastAPI(title="Solace API", version="0.1.0", lifespan=lifespan, **_help)
+# Before CORS, which then wraps it: a refused upload must still be readable by our own app.
+app.add_middleware(HttpSafety)
 
-# CORS — locked to known production origins. Local dev uses permissive localhost.
-# HIPAA §164.312(e): restrict cross-origin access to authorized frontends only.
-# Add additional origins via SOLACE_CORS_ORIGINS env var (comma-separated).
-import os as _os  # noqa: E402
-
-_PRODUCTION_ORIGINS = [
-    "https://solace-ai-demo.vercel.app",
-    "https://solaceaidemo.vercel.app",
-    "https://solace-page.vercel.app",
-    # Amplify deployments (app + landing). Keep until the Vercel cutover is done.
-    "https://solace.d2gsbjipp9quan.amplifyapp.com",
-    "https://main.d23unqhwfmphf2.amplifyapp.com",
-]
-_LOCAL_ORIGINS = [
-    "http://localhost:5173",      # Vite dev server
-    "http://localhost:3000",      # fallback dev port
-    "http://127.0.0.1:5173",
-    "http://127.0.0.1:3000",
-]
-
-def _build_cors_origins() -> list[str]:
-    """Build CORS allow-list. Production = explicit domains only. Local = dev ports."""
-    origins = list(_PRODUCTION_ORIGINS)
-    if settings.solace_mode == "local":
-        origins.extend(_LOCAL_ORIGINS)
-    # Allow overrides via env var for staging/preview deployments
-    extra = _os.environ.get("SOLACE_CORS_ORIGINS", "")
-    if extra:
-        origins.extend(o.strip() for o in extra.split(",") if o.strip())
-    return origins
-
+# HIPAA §164.312(e): only our own web addresses may call this server from a browser.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_build_cors_origins(),
+    allow_origins=site_links.trusted_sites(),
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Request-ID", "Idempotency-Key"],
@@ -142,43 +120,44 @@ if settings.solace_mode == "local":
 
 # Routers — each is mounted at /api/{hospital_id}/...
 # EHR sign-in (SMART-on-FHIR) is registered FIRST so its fixed `/api/auth/ehr/...`
-# paths win over the parameterized `/api/{hospital_id}/ehr/{mrn}` route that
-# would otherwise match (with hospital_id="auth", mrn="vendors") and require auth.
+# paths win over `/api/{hospital_id}/ehr/...`, which would otherwise match with
+# hospital_id="auth" and ask for a sign-in.
 app.include_router(ehr_auth.router)
-app.include_router(identity.router, prefix="/api/{hospital_id}", tags=["identity"])
-app.include_router(encounters.router, prefix="/api/{hospital_id}", tags=["encounters"])
-app.include_router(appointments.router, prefix="/api/{hospital_id}", tags=["appointments"])
-app.include_router(sms_router.router, prefix="/api/{hospital_id}", tags=["sms"])
-app.include_router(transcribe.router, prefix="/api/{hospital_id}", tags=["transcribe"])
-app.include_router(intake.router, prefix="/api/{hospital_id}", tags=["intake"])
-app.include_router(insurance.router, prefix="/api/{hospital_id}", tags=["insurance"])
-app.include_router(pain_flag.router, prefix="/api/{hospital_id}", tags=["pain-flag"])
-app.include_router(patients.router, prefix="/api/{hospital_id}", tags=["patients"])
-app.include_router(prescriptions.router, prefix="/api/{hospital_id}", tags=["prescriptions"])
-app.include_router(notes.router, prefix="/api/{hospital_id}", tags=["notes"])
-app.include_router(triage.router, prefix="/api/{hospital_id}", tags=["triage"])
-app.include_router(admin.router, prefix="/api/{hospital_id}", tags=["admin"])
-app.include_router(auth.router, prefix="/api/{hospital_id}", tags=["auth"])
-app.include_router(onboarding.router, prefix="/api/{hospital_id}", tags=["onboarding"])
-app.include_router(public.router, prefix="/api/{hospital_id}", tags=["public"])
-# Before ehr, whose /ehr/{mrn} would otherwise answer for /ehr/connection.
-app.include_router(ehr_connection.router, prefix="/api/{hospital_id}", tags=["ehr"])
-app.include_router(ehr.router, prefix="/api/{hospital_id}", tags=["ehr"])
-app.include_router(workflows.router, prefix="/api/{hospital_id}", tags=["workflows"])
+# Each request below is tied to the hospital in its address. See lib/tenancy.py.
+_HOSPITAL = {"prefix": "/api/{hospital_id}", "dependencies": [Depends(tenancy.scope)]}
+app.include_router(identity.router, **_HOSPITAL, tags=["identity"])
+app.include_router(encounters.router, **_HOSPITAL, tags=["encounters"])
+app.include_router(appointments.router, **_HOSPITAL, tags=["appointments"])
+app.include_router(sms_router.router, **_HOSPITAL, tags=["sms"])
+app.include_router(transcribe.router, **_HOSPITAL, tags=["transcribe"])
+app.include_router(intake.router, **_HOSPITAL, tags=["intake"])
+app.include_router(insurance.router, **_HOSPITAL, tags=["insurance"])
+app.include_router(pain_flag.router, **_HOSPITAL, tags=["pain-flag"])
+app.include_router(patients.router, **_HOSPITAL, tags=["patients"])
+app.include_router(prescriptions.router, **_HOSPITAL, tags=["prescriptions"])
+app.include_router(notes.router, **_HOSPITAL, tags=["notes"])
+app.include_router(triage.router, **_HOSPITAL, tags=["triage"])
+app.include_router(admin.router, **_HOSPITAL, tags=["admin"])
+app.include_router(auth.router, **_HOSPITAL, tags=["auth"])
+app.include_router(onboarding.router, **_HOSPITAL, tags=["onboarding"])
+app.include_router(public.router, **_HOSPITAL, tags=["public"])
+app.include_router(ehr_connection.router, **_HOSPITAL, tags=["ehr"])
+app.include_router(ehr.router, **_HOSPITAL, tags=["ehr"])
+app.include_router(workflows.router, **_HOSPITAL, tags=["workflows"])
 # Wave 1+2 — clinician AI surface (scribe, ddx v2, calculators, screeners,
 # letters, coding, inbox drafts, refills, PA packets, drug check, discharge plan,
 # specialty packs, override audit log).
-app.include_router(clinical_ai.router, prefix="/api/{hospital_id}", tags=["clinical-ai"])
-app.include_router(ehr_copilot.router, prefix="/api/{hospital_id}", tags=["ehr-copilot"])
-# Care operations (eligibility, no-show, HEDIS, SDoH, FHIR write-back).
-app.include_router(care_ops.router, prefix="/api/{hospital_id}", tags=["care-ops"])
+app.include_router(clinical_ai.router, **_HOSPITAL, tags=["clinical-ai"])
+app.include_router(ehr_copilot.router, **_HOSPITAL, tags=["ehr-copilot"])
+# Care operations (eligibility, no-show, HEDIS, SDoH).
+app.include_router(care_ops.router, **_HOSPITAL, tags=["care-ops"])
 # Wave 4 — HL7 v2 emit, multi-encounter, fax intake, sepsis bundle, cohort export,
-# OCR-to-eligibility chain, MedicationStatement write, style learning, patient
+# OCR-to-eligibility chain, style learning, patient
 # portal messages, nurse triage protocols, TEFCA QHIN stub, telehealth helpers.
-app.include_router(wave4.router, prefix="/api/{hospital_id}", tags=["wave4"])
-app.include_router(messages.router, prefix="/api/{hospital_id}", tags=["messages"])
-app.include_router(patient_messages.router, prefix="/api/{hospital_id}", tags=["messages"])
-app.include_router(results.router, prefix="/api/{hospital_id}", tags=["results"])
+app.include_router(wave4.router, **_HOSPITAL, tags=["wave4"])
+app.include_router(messages.router, **_HOSPITAL, tags=["messages"])
+app.include_router(patient_messages.router, **_HOSPITAL, tags=["messages"])
+app.include_router(results.router, **_HOSPITAL, tags=["results"])
 # Public CDS Hooks service — spec-required base path /cds-services.
 app.include_router(cds_hooks_router.router)
 # Public governance / model cards (no auth — for procurement teams + auditors).

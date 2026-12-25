@@ -10,9 +10,10 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Path, Request
-from pydantic import BaseModel, Field
+from pydantic import Field
 
-from lib import audit, blocklist, quota, tenancy
+from lib import audit, blocklist, client_ip, quota, tenancy
+from lib.limits import Body
 from services import portal_messages, result_tracking
 
 router = APIRouter()
@@ -20,10 +21,8 @@ router = APIRouter()
 
 def _who(request: Request | None) -> tuple[str, str | None]:
     """(identity, address) of the browser asking."""
-    if request is None:
-        return quota.identity_of(None, None), None
-    source_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else None)
-    return quota.identity_of(source_ip, request.headers.get("user-agent")), source_ip
+    source_ip, _, identity = client_ip.caller(request)
+    return identity, source_ip
 
 
 def _audit(action: str, patient_id: str, source_ip: str | None) -> None:
@@ -47,7 +46,7 @@ def patient_messages(
     ]}
 
 
-class PatientMessageBody(BaseModel):
+class PatientMessageBody(Body):
     body: str = Field(..., min_length=1, max_length=2000)
 
 

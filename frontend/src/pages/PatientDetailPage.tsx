@@ -64,7 +64,8 @@ function WorkspaceHeader({
   const facts = [
     info?.age != null ? `${info.age} years old` : null,
     info?.sex || null,
-    patient ? `MRN ${patient.patient_id.length > 14 ? patient.patient_id.slice(0, 8) : patient.patient_id}` : null,
+    // MRN means the hospital's own number. Ours is only for finding the check-in in Solace.
+    patient ? (patient.ehr_mrn ? `MRN ${patient.ehr_mrn}` : `check-in ${patient.patient_id.slice(0, 8)}`) : null,
   ].filter(Boolean);
 
   return (
@@ -83,7 +84,7 @@ function WorkspaceHeader({
           </h1>
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-[15px] text-text-muted">
             {facts.length > 0 && (
-              <span className="first-letter:uppercase" title={patient ? `MRN ${patient.patient_id}` : undefined}>
+              <span className="first-letter:uppercase" title={patient ? `Solace check-in ${patient.patient_id}` : undefined}>
                 {facts.join(", ")}
               </span>
             )}

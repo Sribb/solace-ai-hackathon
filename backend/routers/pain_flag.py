@@ -19,18 +19,19 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from db import storage
-from lib import audit as _audit, tenancy
+from lib import audit as _audit, client_ip, tenancy
 from lib import blocklist, quota
 from lib.acuity import current_esi
 from lib.auth import audit, require_clinician
+from lib.limits import Body
 
 router = APIRouter()
 
 
-class PainFlagBody(BaseModel):
+class PainFlagBody(Body):
     model_config = ConfigDict(extra="forbid")
 
     patient_id: str = Field(..., max_length=64)
@@ -48,12 +49,7 @@ def flag(
 ) -> dict:
     # SEC-003: blocklist enforcement is the first action on patient-facing endpoints,
     # before any request parsing — abusive identities short-circuit immediately.
-    source_ip = None
-    user_agent = None
-    if request:
-        source_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else None)
-        user_agent = request.headers.get("user-agent")
-    identity = quota.identity_of(source_ip, user_agent)
+    source_ip, user_agent, identity = client_ip.caller(request)
     blocklist.enforce(identity, source_ip=source_ip)
     quota.check_and_consume(identity, "pain_flag", source_ip=source_ip)
 
@@ -112,7 +108,7 @@ def flag(
     return {"success": True, "pain_flagged_at": now}
 
 
-class AcknowledgeBody(BaseModel):
+class AcknowledgeBody(Body):
     model_config = ConfigDict(extra="forbid")
 
     patient_id: str = Field(..., max_length=64)

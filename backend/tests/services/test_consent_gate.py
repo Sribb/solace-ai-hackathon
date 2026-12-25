@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import ast
 import pathlib
+import re
 
 import pytest
 from fastapi import HTTPException
@@ -64,7 +65,7 @@ PROVIDER_LEAVES = {
 GATED_BOUNDARIES = {"services.workflows.actions"}
 
 _AUTH_HINTS = (
-    "require_clinician", "current_clinician", "require_auth", "clinician",
+    "require_clinician", "require_manager", "require_prescriber", "require_admin", "current_clinician", "require_auth", "clinician",
     "require_admin", "verify_token", "get_current",
 )
 
@@ -101,10 +102,11 @@ ALLOWED_UNGATED: dict[str, str] = {
     "voice:/simulator/end": "Ends a simulator session. Calls no provider.",
     "identity:/identity/lookup": (
         "Sends nothing to a provider. Matches name and date of birth against "
-        "the connected EHR and returns what the EHR already holds. It is in an "
+        "the connected EHR. It is in an "
         "AI-reaching module only because /scan-id next door is. Its real "
         "exposure is PHI enumeration, which is SEC-003's job and is handled: "
-        "blocklist and per-identity quota run before the query."
+        "blocklist, quota and check-in pass are checked before the query, and "
+        "history needs the phone number on file as well."
     ),
 }
 
@@ -575,3 +577,12 @@ def test_a_refusal_records_no_timestamp():
     rec = consent.record_of("no", version="2025-03")
     assert rec["granted"] is False
     assert rec["granted_at"] is None
+
+
+def test_patients_are_told_who_really_gets_their_data():
+    """The consent once named three companies a clinic's server refuses to use."""
+    src = pathlib.Path(__file__).resolve().parents[3] / "frontend" / "src"
+    words = (src / "lib" / "i18n.ts").read_text()
+    assert not any(name in words for name in ("OpenAI", "Anthropic", "ElevenLabs"))
+    assert words.count("({services})") == len(re.findall(r"consent_lead: ", words))
+    assert f'CONSENT_VERSION = "{consent.CURRENT_VERSION}"' in (src / "lib" / "intake-form.ts").read_text()

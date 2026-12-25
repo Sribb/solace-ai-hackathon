@@ -31,12 +31,15 @@ import re
 
 import httpx
 
+from lib import quota
+
 log = logging.getLogger(__name__)
 
 _E164_RE = re.compile(r"^\+[1-9]\d{6,14}$")
 
 # Inbound keywords that constitute a TCPA opt-out / opt-in (Twilio Advanced
 # Opt-Out mirrors this list; we honor it locally too for non-Twilio paths).
+_NAME_RE = re.compile(r"[^\W\d_]+(?:['’\-][^\W\d_]+)*")
 _OPT_OUT_KEYWORDS = {"stop", "stopall", "unsubscribe", "cancel", "end", "quit"}
 _OPT_IN_KEYWORDS = {"start", "yes", "unstop"}
 _HELP_KEYWORDS = {"help", "info"}
@@ -108,8 +111,7 @@ def hash_phone(raw: str | None) -> str:
     Reuses ``lib.intake_nonce._hmac_key`` (the clinician-auth JWT signing key,
     already CMK-encrypted in Secrets Manager) as the salt, exactly like
     ``lib.quota.identity_of``. Format: ``last4:hash`` so a human can still
-    eyeball-match a number while the rest stays opaque. Falls back to an
-    unsalted SHA-256 only if the auth secret is unavailable (local dev).
+    eyeball-match a number while the rest stays opaque.
     """
     phone = (raw or "").strip()
     if not phone:
@@ -119,8 +121,8 @@ def hash_phone(raw: str | None) -> str:
         from lib.intake_nonce import _hmac_key  # noqa: PLC0415 — shared salt, avoid import cycle
 
         digest = hmac.new(_hmac_key(), phone.encode(), hashlib.sha256).hexdigest()
-    except Exception:  # noqa: BLE001 — degrade gracefully, still no plaintext
-        digest = hashlib.sha256(phone.encode()).hexdigest()
+    except Exception:  # noqa: BLE001 — a plain hash can be undone by trying every number
+        return f"{last4}:unavailable"
     return f"{last4}:{digest[:16]}"
 
 
@@ -283,6 +285,12 @@ def send(
         return {"success": False, "reason": "opted_out",
                 "message": "This number has opted out of text messages."}
 
+    # Whoever asks, one phone never gets more than a few an hour.
+    if not quota.within(f"sms:{hash_phone(e164)}", "sms.to_number"):
+        log.warning("sms send skipped: too many this hour to %s", hash_phone(e164))
+        return {"success": False, "reason": "too_many",
+                "message": "That number has had several texts already. Try again in an hour."}
+
     final_body = body.strip()
     if append_hipaa_footer:
         final_body = final_body + hipaa_footer(language)
@@ -437,7 +445,7 @@ def render_discharge_template(
     language: str | None = "en",
 ) -> str:
     lang = _lang(language)
-    first = patient_name.split(" ")[0] if patient_name else _DEFAULT_GREETING[lang]
+    first = _name_only(patient_name) or _DEFAULT_GREETING[lang]
     lines = [_DISCHARGE_INTRO[lang].format(name=first, hospital=hospital_name)]
     for i, step in enumerate(care_instructions[:4], 1):
         lines.append(f"{i}. {step}")
@@ -446,13 +454,20 @@ def render_discharge_template(
     return "\n".join(lines)
 
 
+def _name_only(patient_name: str) -> str:
+    """The first word, if it reads as a name. Anyone can book and choose this text,
+    and it goes to a phone in the clinic's name, so a link or a number never passes."""
+    first = (patient_name or "").split(" ")[0]
+    return first if len(first) <= 24 and _NAME_RE.fullmatch(first) else ""
+
+
 def render_appointment_reminder(
     *, patient_name: str, hospital_name: str,
     when_human: str, confirmation_code: str,
     language: str | None = "en",
 ) -> str:
     lang = _lang(language)
-    first = patient_name.split(" ")[0] if patient_name else _DEFAULT_GREETING[lang]
+    first = _name_only(patient_name) or _DEFAULT_GREETING[lang]
     return _REMINDER_BODY[lang].format(
         name=first, hospital=hospital_name, when=when_human, code=confirmation_code,
     )

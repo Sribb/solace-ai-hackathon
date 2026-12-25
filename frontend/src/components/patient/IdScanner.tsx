@@ -6,7 +6,9 @@ import { errorText } from "../../lib/errors";
 
 type Props = {
   hospitalId: string;
-  onMatched: (result: IdentityLookupResult) => void;
+  /** This check-in's pass. The server won't look anyone up without one. */
+  intakeToken: string | null;
+  onMatched: (firstName: string, result: IdentityLookupResult) => void;
   onSkip: () => void;
   language: string;
 };
@@ -16,12 +18,14 @@ function hasGetUserMedia(): boolean {
 }
 
 /**
- * Optional first step in patient intake. Patient scans their driver's license,
- * we OCR via Claude vision, then look up against the connected EHR. If we get
- * a match, we surface "welcome back" and pre-fill demographics + medical info
- * so the rest of the intake is a confirmation flow rather than a data-entry one.
+ * Optional first step of check-in: photograph a driver's license and see if this hospital
+ * already knows them. Finding a record says nothing about what is in it. To have their
+ * history filled in, they give the end of the phone number the hospital has.
  */
-export function IdScanner({ hospitalId, onMatched, onSkip, language }: Props) {
+export function IdScanner({ hospitalId, intakeToken, onMatched, onSkip, language }: Props) {
+  const [agreed, setAgreed] = useState(false);
+  const [last4, setLast4] = useState("");
+  const [checking, setChecking] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [photo, setPhoto] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
@@ -64,15 +68,10 @@ export function IdScanner({ hospitalId, onMatched, onSkip, language }: Props) {
       }
       setFields(resp.fields);
       setStage("looking-up");
-      const lk = await identityLookup(hospitalId, {
-        first_name: resp.fields.first_name,
-        last_name: resp.fields.last_name,
-        dob: resp.fields.dob,
-        license_number: resp.fields.license_number,
-        issuing_state: resp.fields.issuing_state,
-      });
-      setLookup(lk);
-      setStage(lk.matched ? "matched" : "no-match");
+      // Not finding them is never a reason to stop someone checking in.
+      const found = await lookUp(resp.fields).catch(() => ({ matched: false }));
+      setLookup(found);
+      setStage(found.matched ? "matched" : "no-match");
     } catch (e) {
       const status = (e as { response?: { status?: number } }).response?.status;
       setError(
@@ -83,6 +82,27 @@ export function IdScanner({ hospitalId, onMatched, onSkip, language }: Props) {
           : errorText(e, "Couldn't send the photo. Check your connection and retake.")
       );
       setStage("capture");
+    }
+  }
+
+  const lookUp = (id: IdFields, phone_last4?: string) =>
+    identityLookup(hospitalId, {
+      intake_token: intakeToken ?? "", first_name: id.first_name, last_name: id.last_name, dob: id.dob, phone_last4,
+    });
+
+  async function carryOn() {
+    if (!fields || !lookup) return;
+    if (!last4) return onMatched(fields.first_name, lookup);
+    setChecking(true);
+    setError(null);
+    try {
+      const shown = await lookUp(fields, last4);
+      if (shown.prefill) onMatched(fields.first_name, shown);
+      else setError("Those digits don't match the number we have. Try again, or clear them and carry on.");
+    } catch (e) {
+      setError(errorText(e, "We couldn't check that just now. Clear the digits to carry on."));
+    } finally {
+      setChecking(false);
     }
   }
 
@@ -97,6 +117,7 @@ export function IdScanner({ hospitalId, onMatched, onSkip, language }: Props) {
     setFields(null);
     setLookup(null);
     setError(null);
+    setLast4("");
     setStage("capture");
   }
 
@@ -107,10 +128,22 @@ export function IdScanner({ hospitalId, onMatched, onSkip, language }: Props) {
     <div className="flex flex-col gap-4" dir={isRTL ? "rtl" : "ltr"}>
       {stage === "capture" && (
         <>
+          <label className="panel flex cursor-pointer items-start gap-3 p-4">
+            <input
+              type="checkbox"
+              checked={agreed}
+              onChange={(e) => setAgreed(e.target.checked)}
+              className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
+            />
+            <span className="flex-1 text-[15px] leading-relaxed">
+              You can use AI to read the photo of my ID. The photo isn't kept.
+            </span>
+          </label>
           <button
             type="button"
             onClick={openCamera}
-            className="slab flex w-full flex-col items-center gap-1 px-6 py-9 transition-shadow hover:shadow-card"
+            disabled={!agreed}
+            className="slab flex w-full flex-col items-center gap-1 px-6 py-9 transition-shadow hover:shadow-card disabled:opacity-50"
           >
             <IdCard size={30} strokeWidth={1.5} className="mb-2 text-primary" aria-hidden />
             <div className="text-[19px] font-medium tracking-editorial">Scan your driver's license</div>
@@ -121,6 +154,7 @@ export function IdScanner({ hospitalId, onMatched, onSkip, language }: Props) {
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
+            disabled={!agreed}
             className="btn btn-quiet self-center"
           >
             <ImagePlus size={16} aria-hidden /> Upload a photo instead
@@ -176,48 +210,41 @@ export function IdScanner({ hospitalId, onMatched, onSkip, language }: Props) {
         <div className="rounded-xl bg-error-container px-4 py-3 text-[15px] text-error">{error}</div>
       )}
 
-      {stage === "matched" && lookup?.matched && lookup.ehr_record && fields && (
+      {stage === "matched" && lookup && fields && (
         <div className="rounded-xl bg-primary-fixed p-5 flex flex-col gap-3">
           <div className="flex items-center gap-2 text-primary">
-            <UserCheck size={20} />
+            <UserCheck size={20} aria-hidden />
             <div className="text-[22px] font-medium tracking-editorial">
               Welcome back, {fields.first_name}.
             </div>
           </div>
-          <div className="text-[15px] leading-relaxed">
-            We found your record. Your{" "}
-            <span className="font-semibold">
-              {lookup.prefill?.allergies?.length ?? 0} allergies
-            </span>
-            ,{" "}
-            <span className="font-semibold">
-              {lookup.prefill?.medications?.length ?? 0} medicines
-            </span>
-            , and{" "}
-            <span className="font-semibold">
-              {lookup.prefill?.conditions?.length ?? 0} conditions
-            </span>{" "}
-            are filled in for you to check.
-            {lookup.prefill?.prior_visits_count
-              ? ` ${lookup.prefill.prior_visits_count} prior visit${
-                  lookup.prefill.prior_visits_count === 1 ? "" : "s"
-                } on file.`
-              : ""}
-          </div>
+          {lookup.can_show_history ? (
+            <label className="flex flex-col gap-2 text-[15px] leading-relaxed">
+              We have a record for you. To fill in your allergies, medicines and conditions, type the last four digits
+              of the phone number we have.
+              <input
+                value={last4}
+                onChange={(e) => setLast4(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                inputMode="numeric"
+                autoComplete="off"
+                className="field w-32 text-center tabular-nums"
+              />
+            </label>
+          ) : (
+            <p className="text-[15px] leading-relaxed">
+              We have a record for you. Your care team will see it with your check-in.
+            </p>
+          )}
           <div className="flex gap-2">
             <button
               type="button"
-              onClick={() => onMatched(lookup)}
+              onClick={carryOn}
+              disabled={checking || (last4.length > 0 && last4.length < 4)}
               className="btn btn-primary flex-1"
             >
-              Continue with this record
+              {last4 || !lookup.can_show_history ? "Continue" : "Continue without it"}
             </button>
-            <button
-              type="button"
-              onClick={() => onSkip()}
-              className="btn btn-secondary"
-              title="Continue without using this record"
-            >
+            <button type="button" onClick={onSkip} className="btn btn-secondary">
               Not me
             </button>
           </div>
@@ -239,7 +266,7 @@ export function IdScanner({ hospitalId, onMatched, onSkip, language }: Props) {
           </div>
           <button
             type="button"
-            onClick={() => onMatched({ matched: false, prefill: undefined, ehr_record: undefined })}
+            onClick={onSkip}
             className="btn btn-primary"
           >
             Continue

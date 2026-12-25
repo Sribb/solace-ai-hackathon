@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useNavigate, useLocation, useSearchParams, Link } from "react-router-dom";
 import { Loader2, CircleCheck, CircleAlert } from "lucide-react";
+import { SecondStep } from "../components/clinician/SecondStep";
 import { EntryLayout } from "../components/shell/EntryLayout";
-import { verifyMagicLink } from "../lib/api";
+import { needsSecondStep, verifyMagicLink, type SecondStep as Step, type SignedIn } from "../lib/api";
 import { saveSession } from "../lib/session";
 import { errorText } from "../lib/errors";
 
@@ -24,11 +25,23 @@ export default function AuthVerify() {
   const [params] = useSearchParams();
   const [phase, setPhase] = useState<Phase>("verifying");
   const [message, setMessage] = useState("This only takes a second.");
+  const [step, setStep] = useState<Step | null>(null);
   const ran = useRef(false); // guard React 18 StrictMode double-invoke (token is single-use)
 
   // Preserve whichever prefix the link used: provisioned `/h/:id` vs legacy `/:id`.
   const prefix = location.pathname.startsWith("/h/") ? "/h" : "";
   const dashboard = `${prefix}/${hospitalId}/clinician`;
+
+  const enter = useCallback(
+    (session: SignedIn) => {
+      saveSession(session);
+      setStep(null);
+      setPhase("ok");
+      setMessage("Opening your waiting room.");
+      window.setTimeout(() => navigate(dashboard, { replace: true }), 700);
+    },
+    [navigate, dashboard],
+  );
 
   useEffect(() => {
     if (ran.current) return;
@@ -42,17 +55,29 @@ export default function AuthVerify() {
     }
 
     verifyMagicLink(hospitalId, token)
-      .then((resp) => {
-        saveSession(resp);
-        setPhase("ok");
-        setMessage("Opening your waiting room.");
-        window.setTimeout(() => navigate(dashboard, { replace: true }), 700);
-      })
+      .then((answer) => (needsSecondStep(answer) ? setStep(answer) : enter(answer)))
       .catch((e) => {
         setPhase("error");
         setMessage(errorText(e, "This link is invalid or has expired. Request a new one."));
       });
-  }, [hospitalId, params, navigate, dashboard]);
+  }, [hospitalId, params, enter]);
+
+  if (step) {
+    return (
+      <EntryLayout>
+        <SecondStep
+          hospitalId={hospitalId}
+          step={step}
+          onDone={enter}
+          onStartOver={() => {
+            setStep(null);
+            setPhase("error");
+            setMessage("That took too long, and a link only works once. Request a new one.");
+          }}
+        />
+      </EntryLayout>
+    );
+  }
 
   return (
     <EntryLayout>

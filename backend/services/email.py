@@ -19,6 +19,7 @@ callers can surface the link directly in an API response for testing.
 from __future__ import annotations
 
 import logging
+from html import escape
 
 from lib.config import settings
 
@@ -29,7 +30,8 @@ def _active_provider() -> str:
     """Console always wins in local mode; otherwise honor the configured provider."""
     if settings.solace_mode == "local":
         return "console"
-    if settings.solace_mode == "hosted":
+    # "console" writes the message, sign-in link and all, to the log. Never on a server.
+    if settings.solace_mode == "hosted" or settings.email_provider == "console":
         return "none"
     return settings.email_provider
 
@@ -46,7 +48,7 @@ def send_email(*, to: str, subject: str, html: str, text: str) -> dict:
     if provider == "none":
         # The hosted demo has no mail service. Logging the message instead would
         # put an address and a working sign-in link into the platform's logs.
-        log.info("email not sent: no mail service in hosted mode")
+        log.info("email not sent: no mail service set up")
         return {"provider": "none", "delivered": False}
 
     if provider == "console":
@@ -74,8 +76,8 @@ def send_email(*, to: str, subject: str, html: str, text: str) -> dict:
         # Sandbox rejections (unverified recipient), throttling, missing identity
         # — log and report not-delivered. The link still lives in DDB; the user
         # can retry. Surfacing failure honestly beats a silent black hole.
-        log.warning("[email:ses] delivery failed to=%s: %s", to, e)
-        return {"provider": "ses", "delivered": False, "error": str(e)}
+        log.warning("[email:ses] delivery failed: %s", type(e).__name__)
+        return {"provider": "ses", "delivered": False, "error": type(e).__name__}
 
 
 def send_magic_link(
@@ -106,9 +108,9 @@ def send_magic_link(
     html = (
         f'<div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;'
         f'max-width:480px;margin:0 auto;color:#0f172a">'
-        f'<h2 style="font-size:18px;margin:0 0 12px">{hospital_name} · Solace</h2>'
-        f'<p style="font-size:14px;line-height:1.6;color:#334155">{lead}</p>'
-        f'<p style="margin:24px 0"><a href="{link}" '
+        f'<h2 style="font-size:18px;margin:0 0 12px">{escape(hospital_name)} · Solace</h2>'
+        f'<p style="font-size:14px;line-height:1.6;color:#334155">{escape(lead)}</p>'
+        f'<p style="margin:24px 0"><a href="{escape(link)}" '
         f'style="background:#0f766e;color:#fff;text-decoration:none;padding:12px 20px;'
         f'border-radius:8px;font-size:14px;font-weight:600;display:inline-block">'
         f'{"Set up your account" if purpose == "invite" else "Sign in to Solace"}</a></p>'

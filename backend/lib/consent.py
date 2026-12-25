@@ -38,12 +38,10 @@ log = logging.getLogger(__name__)
 # asks what someone agreed to, not merely that they agreed, so this is recorded
 # alongside every grant.
 #
-# "1.0" is what routers/intake.py has been writing to patient rows, and this
-# stays equal to it deliberately. Consolidating two constants into one is a
-# refactor; changing the value would silently make new records claim a different
-# authorization than the one the patient actually saw. Bump it when the text
-# changes, not when the code moves.
-CURRENT_VERSION = "1.0"
+# Bump it when the text changes, here and in frontend/src/lib/intake-form.ts.
+# 1.0 named OpenAI, Anthropic and ElevenLabs. 1.1 names Amazon, the only one a
+# clinic's server will start with (config.assert_ai_is_covered).
+CURRENT_VERSION = "1.1"
 
 # What counts as a yes. Identical to the values the three original inline copies
 # accepted, so consolidating them changes no behaviour for existing clients.

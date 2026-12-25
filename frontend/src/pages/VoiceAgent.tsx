@@ -196,9 +196,9 @@ export default function VoiceAgent() {
           <h2 className="text-[34px] font-medium leading-[1.08] md:text-[48px]">How a call works</h2>
           <ol className="mt-10 grid gap-x-8 gap-y-10 sm:grid-cols-2 lg:grid-cols-4">
             <Step n={1} title="They call" body="Twilio matches the number they dialed to your hospital." />
-            <Step n={2} title="It listens" body="Whisper turns speech into text, in the caller's language." />
-            <Step n={3} title="It decides" body="Claude picks the next step: triage, book, answer or transfer." />
-            <Step n={4} title="It speaks" body="ElevenLabs reads the reply out loud. Common lines are saved and reused." />
+            <Step n={2} title="It listens" body="It turns speech into text, in the caller's language." />
+            <Step n={3} title="It decides" body="AI picks the next step: triage, book, answer or transfer." />
+            <Step n={4} title="It speaks" body="A clear voice reads the reply out loud. Common lines are saved and reused." />
           </ol>
         </section>
 

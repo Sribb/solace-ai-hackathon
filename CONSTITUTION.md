@@ -130,7 +130,7 @@ scope: backend/routers/ehr_auth.py
 message: Redirect validation missing or bypassed — open-redirect attacks possible.
 ```
 
-Evidence: `backend/routers/ehr_auth.py:77-79,153`.
+Evidence: `trusted_sites` in `backend/lib/site_links.py`, used by `_validate_redirect_uri` in `backend/routers/ehr_auth.py`. A clinic trusts only its own address. Tested in `backend/tests/test_redirect_allowlist.py`.
 
 ### SEC-007 — Atomic Intake Nonces with Consistent Read (L2)
 
@@ -202,7 +202,7 @@ exclude: backend/routers/health.py
 message: Missing audit entry for patient access — HIPAA §164.530(j)(2) requires 6-year immutable audit log.
 ```
 
-Evidence: `backend/lib/audit.py:25-76`.
+Evidence: `backend/lib/audit.py` locks the S3 copy for six years and `backend/lib/audit_seal.py` makes a changed entry show. Tested in `backend/tests/test_audit_seal.py`.
 
 ### COMP-003 — Encryption at Rest via solace CMK (L1, HIPAA + AWS)
 
@@ -225,7 +225,7 @@ scope: infrastructure (CloudFront distribution, API Gateway, S3 bucket policy)
 message: Insecure transport detected — enforce TLS 1.2+ at every edge.
 ```
 
-Evidence: `SECURITY.md:40-41`.
+Evidence: `scripts/setup_waf_cloudfront.py`, and `DenyInsecureTransport` in `scripts/setup_security.py`.
 
 ### COMP-005 — Default to BAA-Covered AWS AI Providers (L1, HIPAA)
 
@@ -237,7 +237,7 @@ exclude: local dev overrides
 message: PHI may flow to non-BAA AI provider — keep AWS-covered services as default.
 ```
 
-Evidence: `backend/lib/config.py:22-32`.
+Evidence: `assert_ai_is_covered` in `backend/lib/config.py` stops an `aws` deployment from starting with any other provider. Tested in `backend/tests/test_startup_secrets.py`.
 
 ### COMP-006 — Clinician Session Timeout + Brute-Force Lockout (L1, SOC 2 CC6)
 
@@ -263,17 +263,17 @@ message: Hardcoded secret detected — use AWS Secrets Manager (production) or .
 
 Evidence: `.gitignore:1-6`, `backend/lib/config.py:62-109`.
 
-### COMP-008 — Phone Numbers Stored as SHA-256 Hash (L2, HIPAA + CCPA)
+### COMP-008 — Phone Numbers Stored as Keyed Hash (L2, HIPAA + CCPA)
 
 ```yaml
 level: L2
-check: Caller phone numbers must be SHA-256 hashed before storage (last4:hash format); never persist plaintext.
+check: Caller phone numbers must be hashed with a secret key (HMAC-SHA256) before storage (last4:hash format); never persist plaintext, never a plain hash.
 scope: backend/services/voice_*.py, backend/routers/voice_*.py, backend/db/storage.py
 exclude: in-memory session state
-message: Plaintext phone number in storage — hash with SHA-256 (last4:hash) before DynamoDB put.
+message: Plaintext phone number in storage — use hash_phone (keyed, last4:hash) before DynamoDB put.
 ```
 
-Evidence: `SECURITY.md:272`.
+Evidence: `hash_phone` in `backend/services/sms.py`. Tested in `backend/tests/test_booking_and_phone_limits.py`.
 
 ### COMP-009 — Scoped IAM with MFA Boundary (L2, SOC 2 CC6 + AWS)
 
@@ -296,7 +296,7 @@ scope: backend/routers/admin.py, backend/routers/patients.py
 message: CCPA §1798.105 (delete) / §1798.110 (access) right is not wired — add endpoint or document scope decision.
 ```
 
-Evidence: gap noted in SECURITY.md and confirmed via router audit (no patient-facing delete endpoint today).
+Evidence: gap listed in `docs/HIPAA_CHECKLIST.md`, section 4 (no patient-facing delete or export today).
 
 ### COMP-011 — Demo PIN and Hospital ID Isolation (L2, SOC 2 CC6)
 

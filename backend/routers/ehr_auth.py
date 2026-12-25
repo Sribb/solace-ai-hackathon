@@ -15,32 +15,18 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from db import storage
-from lib import audit as _audit
-from lib import blocklist, ehr_directory, ehr_vendors, jwt_auth, quota, smart_auth
+from lib import audit as _audit, client_ip
+from lib import blocklist, ehr_directory, ehr_vendors, jwt_auth, quota, site_links, smart_auth
 from lib.auth import audit, verify_clinician
 from lib.config import settings
+from lib.limits import Body
 from services import ehr_live, ehr_signin
 from services.ehr_live import Connection, RecordError
 
 router = APIRouter(prefix="/api/auth/ehr", tags=["ehr-auth"])
-
-# Where a sign-in may send the browser when it's done (CONSTITUTION SEC-006). Matched as
-# parsed origins, never as text. SOLACE_CORS_ORIGINS adds a preview's address to both this
-# and the CORS list.
-_ALLOWED_REDIRECT_ORIGINS = [
-    "https://solace-ai-demo.vercel.app",
-    "https://solaceaidemo.vercel.app",
-    "https://solace-page.vercel.app",
-    "http://localhost:5173",
-    "http://localhost:3000",
-    "http://127.0.0.1:5173",
-    "http://127.0.0.1:3000",
-    *(o.strip() for o in os.environ.get("SOLACE_CORS_ORIGINS", "").split(",") if o.strip()),
-]
-
 
 def _origin_of(uri: str) -> tuple[str, str, int | None] | None:
     """(scheme, host, port) for a URL, or None if it is not one we can compare.
@@ -69,9 +55,6 @@ def _origin_of(uri: str) -> tuple[str, str, int | None] | None:
     return (parts.scheme, parts.hostname.lower(), port)
 
 
-_ALLOWED_ORIGIN_TUPLES = [o for o in (_origin_of(u) for u in _ALLOWED_REDIRECT_ORIGINS) if o]
-
-
 def _validate_redirect_uri(uri: str) -> bool:
     """Whether redirect_uri is on the allowlist (CONSTITUTION SEC-006).
 
@@ -88,7 +71,7 @@ def _validate_redirect_uri(uri: str) -> bool:
     authorization code.
     """
     origin = _origin_of(uri)
-    return origin is not None and origin in _ALLOWED_ORIGIN_TUPLES
+    return origin is not None and origin in [_origin_of(site) for site in site_links.trusted_sites()]
 
 
 # --- Small helpers ------------------------------------------------------------------
@@ -100,17 +83,18 @@ def callback_url() -> str:
         host = os.environ.get("VERCEL_PROJECT_PRODUCTION_URL", "").strip()
         base = f"https://{host}" if host else ""
     if not base:
-        base = "https://djfjrel7b1ebi.cloudfront.net" if settings.solace_mode == "aws" else "http://localhost:8000"
+        if settings.solace_mode == "aws":
+            raise HTTPException(503, "Hospital sign-in is not set up yet. Please contact your Solace administrator.")
+        base = "http://localhost:8000"
     return f"{base.rstrip('/')}/api/auth/ehr/callback"
 
 
 def _guard(request: Request, action: str) -> str:
     """Rate limits, before any other work. Returns the caller's address for the audit log."""
-    ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown")
-    identity = quota.identity_of(ip, request.headers.get("user-agent"))
+    ip, _, identity = client_ip.caller(request)
     blocklist.enforce(identity, source_ip=ip)
     quota.check_and_consume(identity, action, source_ip=ip)
-    return ip
+    return ip or "unknown"
 
 
 def _say(e: RecordError) -> HTTPException:
@@ -179,7 +163,7 @@ def find_places(
 
 # --- Signing in ---------------------------------------------------------------------
 
-class StartBody(BaseModel):
+class StartBody(Body):
     hospital_id: str = Field(..., max_length=64)
     url: str = Field(..., max_length=500, description="The hospital's address, from /places, or `iss` from a launch")
     name: str = Field("", max_length=120)
@@ -238,7 +222,7 @@ def callback(
         "Go back to Solace and start again.</p>", status_code=400)
 
 
-class FinishBody(BaseModel):
+class FinishBody(Body):
     code: str = Field(..., max_length=200)
     secret: str = Field(..., max_length=200)
 

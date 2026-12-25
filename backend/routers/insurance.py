@@ -9,7 +9,7 @@ import logging
 
 from fastapi import APIRouter, File, Form, Path, Request, UploadFile
 
-from lib import blocklist, consent, quota, uploads
+from lib import blocklist, client_ip, consent, quota, uploads
 from services import insurance_ocr
 
 log = logging.getLogger(__name__)
@@ -24,12 +24,7 @@ async def scan_insurance(
     consent_granted: str | None = Form(None),
     request: Request = None,
 ) -> dict:
-    source_ip = None
-    user_agent = None
-    if request is not None:
-        source_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else None)
-        user_agent = request.headers.get("user-agent")
-    identity = quota.identity_of(source_ip, user_agent)
+    source_ip, user_agent, identity = client_ip.caller(request)
     blocklist.enforce(identity, source_ip=source_ip)
 
     # SEC-004 / HIPAA §164.508. The card carries member name, member ID and

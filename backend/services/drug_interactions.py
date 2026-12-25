@@ -7,7 +7,7 @@ and a small cross-reactivity map for drug-allergy alerts.
 
 Two design pillars matter clinically:
 
-1. Class-aware rules. `_DRUG_CLASSES` maps each canonical drug to the
+1. Class-aware rules. `drug_names.CLASSES` maps each canonical drug to the
    therapeutic classes it belongs to (a drug may be in several). An
    interaction rule may name either a concrete drug or a class token; one
    "ssri + nsaid" rule then covers every SSRI x every NSAID pair.
@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Protocol, runtime_checkable
+
+from services import drug_names
 
 log = logging.getLogger(__name__)
 
@@ -48,252 +50,6 @@ def _sev_rank(sev: str) -> int:
 
 
 # --------------------------------------------------------------------------
-# Brand -> generic canonical key
-# --------------------------------------------------------------------------
-_ALIASES: dict[str, str] = {
-    "advil": "ibuprofen", "motrin": "ibuprofen", "ibuprofen": "ibuprofen",
-    "tylenol": "acetaminophen", "acetaminophen": "acetaminophen", "paracetamol": "acetaminophen",
-    "aspirin": "aspirin", "asa": "aspirin", "bayer": "aspirin",
-    "naproxen": "naproxen", "aleve": "naproxen",
-    "ketorolac": "ketorolac", "toradol": "ketorolac",
-    "celecoxib": "celecoxib", "celebrex": "celecoxib",
-    "diclofenac": "diclofenac", "voltaren": "diclofenac",
-    "meloxicam": "meloxicam", "mobic": "meloxicam",
-    "indomethacin": "indomethacin", "indocin": "indomethacin",
-    "warfarin": "warfarin", "coumadin": "warfarin",
-    "eliquis": "apixaban", "apixaban": "apixaban",
-    "xarelto": "rivaroxaban", "rivaroxaban": "rivaroxaban",
-    "pradaxa": "dabigatran", "dabigatran": "dabigatran",
-    "savaysa": "edoxaban", "edoxaban": "edoxaban",
-    "enoxaparin": "enoxaparin", "lovenox": "enoxaparin",
-    "heparin": "heparin",
-    "clopidogrel": "clopidogrel", "plavix": "clopidogrel",
-    "ticagrelor": "ticagrelor", "brilinta": "ticagrelor",
-    "lipitor": "atorvastatin", "atorvastatin": "atorvastatin",
-    "crestor": "rosuvastatin", "rosuvastatin": "rosuvastatin",
-    "simvastatin": "simvastatin", "zocor": "simvastatin",
-    "pravastatin": "pravastatin", "pravachol": "pravastatin",
-    "lovastatin": "lovastatin", "mevacor": "lovastatin",
-    "metformin": "metformin", "glucophage": "metformin",
-    "glipizide": "glipizide", "glucotrol": "glipizide",
-    "glyburide": "glyburide",
-    "insulin": "insulin",
-    "lisinopril": "lisinopril", "zestril": "lisinopril", "prinivil": "lisinopril",
-    "enalapril": "enalapril", "vasotec": "enalapril",
-    "ramipril": "ramipril", "altace": "ramipril",
-    "benazepril": "benazepril", "lotensin": "benazepril",
-    "losartan": "losartan", "cozaar": "losartan",
-    "valsartan": "valsartan", "diovan": "valsartan",
-    "olmesartan": "olmesartan", "benicar": "olmesartan",
-    "irbesartan": "irbesartan", "avapro": "irbesartan",
-    "metoprolol": "metoprolol", "lopressor": "metoprolol", "toprol": "metoprolol",
-    "atenolol": "atenolol", "tenormin": "atenolol",
-    "carvedilol": "carvedilol", "coreg": "carvedilol",
-    "propranolol": "propranolol", "inderal": "propranolol",
-    "amlodipine": "amlodipine", "norvasc": "amlodipine",
-    "diltiazem": "diltiazem", "cardizem": "diltiazem",
-    "verapamil": "verapamil", "calan": "verapamil",
-    "hctz": "hydrochlorothiazide", "hydrochlorothiazide": "hydrochlorothiazide",
-    "chlorthalidone": "chlorthalidone",
-    "furosemide": "furosemide", "lasix": "furosemide",
-    "bumetanide": "bumetanide", "bumex": "bumetanide",
-    "spironolactone": "spironolactone", "aldactone": "spironolactone",
-    "eplerenone": "eplerenone", "inspra": "eplerenone",
-    "triamterene": "triamterene",
-    "sertraline": "sertraline", "zoloft": "sertraline",
-    "fluoxetine": "fluoxetine", "prozac": "fluoxetine",
-    "citalopram": "citalopram", "celexa": "citalopram",
-    "escitalopram": "escitalopram", "lexapro": "escitalopram",
-    "paroxetine": "paroxetine", "paxil": "paroxetine",
-    "venlafaxine": "venlafaxine", "effexor": "venlafaxine",
-    "duloxetine": "duloxetine", "cymbalta": "duloxetine",
-    "trazodone": "trazodone",
-    "amitriptyline": "amitriptyline", "elavil": "amitriptyline",
-    "nortriptyline": "nortriptyline", "pamelor": "nortriptyline",
-    "tramadol": "tramadol", "ultram": "tramadol",
-    "oxycodone": "oxycodone", "percocet": "oxycodone", "oxycontin": "oxycodone",
-    "hydrocodone": "hydrocodone", "vicodin": "hydrocodone", "norco": "hydrocodone",
-    "morphine": "morphine", "ms contin": "morphine",
-    "hydromorphone": "hydromorphone", "dilaudid": "hydromorphone",
-    "fentanyl": "fentanyl",
-    "codeine": "codeine",
-    "alprazolam": "alprazolam", "xanax": "alprazolam",
-    "lorazepam": "lorazepam", "ativan": "lorazepam",
-    "clonazepam": "clonazepam", "klonopin": "clonazepam",
-    "diazepam": "diazepam", "valium": "diazepam",
-    "temazepam": "temazepam", "restoril": "temazepam",
-    "zolpidem": "zolpidem", "ambien": "zolpidem",
-    "diphenhydramine": "diphenhydramine", "benadryl": "diphenhydramine",
-    "ondansetron": "ondansetron", "zofran": "ondansetron",
-    "azithromycin": "azithromycin", "z-pak": "azithromycin", "zithromax": "azithromycin",
-    "clarithromycin": "clarithromycin", "biaxin": "clarithromycin",
-    "erythromycin": "erythromycin",
-    "ciprofloxacin": "ciprofloxacin", "cipro": "ciprofloxacin",
-    "levofloxacin": "levofloxacin", "levaquin": "levofloxacin",
-    "moxifloxacin": "moxifloxacin", "avelox": "moxifloxacin",
-    "amoxicillin": "amoxicillin", "amox": "amoxicillin",
-    "ampicillin": "ampicillin",
-    "augmentin": "amoxicillin-clavulanate", "amoxicillin-clavulanate": "amoxicillin-clavulanate",
-    "penicillin": "penicillin", "pcn": "penicillin",
-    "cephalexin": "cephalexin", "keflex": "cephalexin",
-    "cefazolin": "cefazolin", "ancef": "cefazolin",
-    "ceftriaxone": "ceftriaxone", "rocephin": "ceftriaxone",
-    "cefuroxime": "cefuroxime", "ceftin": "cefuroxime",
-    "cefdinir": "cefdinir", "omnicef": "cefdinir",
-    "meropenem": "meropenem", "imipenem": "imipenem", "ertapenem": "ertapenem",
-    "sulfamethoxazole": "sulfamethoxazole", "bactrim": "sulfamethoxazole-trimethoprim",
-    "sulfamethoxazole-trimethoprim": "sulfamethoxazole-trimethoprim", "septra": "sulfamethoxazole-trimethoprim",
-    "amiodarone": "amiodarone",
-    "sotalol": "sotalol",
-    "digoxin": "digoxin", "lanoxin": "digoxin",
-    "potassium": "potassium chloride", "kcl": "potassium chloride",
-    "sildenafil": "sildenafil", "viagra": "sildenafil",
-    "tadalafil": "tadalafil", "cialis": "tadalafil",
-    "vardenafil": "vardenafil", "levitra": "vardenafil",
-    "nitroglycerin": "nitroglycerin", "ntg": "nitroglycerin",
-    "isosorbide": "isosorbide", "imdur": "isosorbide",
-    "gabapentin": "gabapentin", "neurontin": "gabapentin",
-    "pregabalin": "pregabalin", "lyrica": "pregabalin",
-    "ketoconazole": "ketoconazole",
-    "fluconazole": "fluconazole", "diflucan": "fluconazole",
-    "vancomycin": "vancomycin",
-    "lithium": "lithium",
-    "methotrexate": "methotrexate",
-    "prednisone": "prednisone",
-    "allopurinol": "allopurinol",
-}
-
-
-# --------------------------------------------------------------------------
-# Therapeutic class map: canonical drug -> set of class tokens it belongs to.
-# Interaction rules may reference a class token, so one rule covers the class.
-# --------------------------------------------------------------------------
-_DRUG_CLASSES: dict[str, set[str]] = {
-    # NSAIDs
-    "ibuprofen": {"nsaid"},
-    "naproxen": {"nsaid"},
-    "ketorolac": {"nsaid"},
-    "celecoxib": {"nsaid"},
-    "diclofenac": {"nsaid"},
-    "meloxicam": {"nsaid"},
-    "indomethacin": {"nsaid"},
-    "aspirin": {"nsaid", "antiplatelet"},
-    # SSRI / SNRI -> serotonergic
-    "sertraline": {"ssri", "serotonergic"},
-    "fluoxetine": {"ssri", "serotonergic"},
-    "citalopram": {"ssri", "serotonergic", "qt_prolonging"},
-    "escitalopram": {"ssri", "serotonergic", "qt_prolonging"},
-    "paroxetine": {"ssri", "serotonergic"},
-    "venlafaxine": {"snri", "serotonergic"},
-    "duloxetine": {"snri", "serotonergic"},
-    "trazodone": {"serotonergic"},
-    "amitriptyline": {"tca", "serotonergic", "qt_prolonging"},
-    "nortriptyline": {"tca", "qt_prolonging"},
-    # Opioids -> CNS depressants; tramadol is also serotonergic
-    "tramadol": {"opioid", "serotonergic", "cns_depressant"},
-    "oxycodone": {"opioid", "cns_depressant"},
-    "hydrocodone": {"opioid", "cns_depressant"},
-    "morphine": {"opioid", "cns_depressant"},
-    "hydromorphone": {"opioid", "cns_depressant"},
-    "fentanyl": {"opioid", "cns_depressant"},
-    "codeine": {"opioid", "cns_depressant"},
-    # Benzodiazepines + Z-drugs -> CNS depressants
-    "alprazolam": {"benzodiazepine", "cns_depressant"},
-    "lorazepam": {"benzodiazepine", "cns_depressant"},
-    "clonazepam": {"benzodiazepine", "cns_depressant"},
-    "diazepam": {"benzodiazepine", "cns_depressant"},
-    "temazepam": {"benzodiazepine", "cns_depressant"},
-    "zolpidem": {"z_drug", "cns_depressant"},
-    "diphenhydramine": {"anticholinergic", "cns_depressant"},
-    # Anticoagulants / antiplatelets
-    "warfarin": {"anticoagulant"},
-    "apixaban": {"anticoagulant", "doac"},
-    "rivaroxaban": {"anticoagulant", "doac"},
-    "dabigatran": {"anticoagulant", "doac"},
-    "edoxaban": {"anticoagulant", "doac"},
-    "enoxaparin": {"anticoagulant"},
-    "heparin": {"anticoagulant"},
-    "clopidogrel": {"antiplatelet"},
-    "ticagrelor": {"antiplatelet"},
-    # Statins
-    "atorvastatin": {"statin"},
-    "rosuvastatin": {"statin"},
-    "simvastatin": {"statin", "cyp3a4_statin"},
-    "lovastatin": {"statin", "cyp3a4_statin"},
-    "pravastatin": {"statin"},
-    # RAAS + potassium-sparing -> hyperkalemia cluster
-    "lisinopril": {"acei", "raas"},
-    "enalapril": {"acei", "raas"},
-    "ramipril": {"acei", "raas"},
-    "benazepril": {"acei", "raas"},
-    "losartan": {"arb", "raas"},
-    "valsartan": {"arb", "raas"},
-    "olmesartan": {"arb", "raas"},
-    "irbesartan": {"arb", "raas"},
-    "spironolactone": {"k_sparing_diuretic"},
-    "eplerenone": {"k_sparing_diuretic"},
-    "triamterene": {"k_sparing_diuretic"},
-    "potassium chloride": {"potassium_supplement"},
-    # Beta-blockers
-    "metoprolol": {"beta_blocker"},
-    "atenolol": {"beta_blocker"},
-    "carvedilol": {"beta_blocker"},
-    "propranolol": {"beta_blocker"},
-    # Non-dihydropyridine CCBs (rate-controlling)
-    "diltiazem": {"nondhp_ccb", "cyp3a4_inhibitor"},
-    "verapamil": {"nondhp_ccb", "cyp3a4_inhibitor"},
-    # Diuretics that cause hypokalemia
-    "furosemide": {"loop_diuretic", "hypokalemic_diuretic"},
-    "bumetanide": {"loop_diuretic", "hypokalemic_diuretic"},
-    "hydrochlorothiazide": {"thiazide_diuretic", "hypokalemic_diuretic"},
-    "chlorthalidone": {"thiazide_diuretic", "hypokalemic_diuretic"},
-    # Macrolides + azoles -> CYP3A4 inhibitors; macrolides + FQs QT-prolonging
-    "azithromycin": {"macrolide", "qt_prolonging"},
-    "clarithromycin": {"macrolide", "cyp3a4_inhibitor", "qt_prolonging"},
-    "erythromycin": {"macrolide", "cyp3a4_inhibitor", "qt_prolonging"},
-    "ketoconazole": {"azole_antifungal", "cyp3a4_inhibitor"},
-    "fluconazole": {"azole_antifungal", "cyp3a4_inhibitor"},
-    "ciprofloxacin": {"fluoroquinolone", "qt_prolonging"},
-    "levofloxacin": {"fluoroquinolone", "qt_prolonging"},
-    "moxifloxacin": {"fluoroquinolone", "qt_prolonging"},
-    # Antiarrhythmics
-    "amiodarone": {"antiarrhythmic", "qt_prolonging", "cyp3a4_inhibitor"},
-    "sotalol": {"antiarrhythmic", "qt_prolonging"},
-    # Antiemetics
-    "ondansetron": {"qt_prolonging"},
-    # Nitrates / PDE5
-    "nitroglycerin": {"nitrate"},
-    "isosorbide": {"nitrate"},
-    "sildenafil": {"pde5_inhibitor"},
-    "tadalafil": {"pde5_inhibitor"},
-    "vardenafil": {"pde5_inhibitor"},
-    # Beta-lactams (for allergy cross-reactivity)
-    "penicillin": {"penicillin", "beta_lactam"},
-    "amoxicillin": {"penicillin", "beta_lactam"},
-    "ampicillin": {"penicillin", "beta_lactam"},
-    "amoxicillin-clavulanate": {"penicillin", "beta_lactam"},
-    "cephalexin": {"cephalosporin", "beta_lactam"},
-    "cefazolin": {"cephalosporin", "beta_lactam"},
-    "ceftriaxone": {"cephalosporin", "beta_lactam"},
-    "cefuroxime": {"cephalosporin", "beta_lactam"},
-    "cefdinir": {"cephalosporin", "beta_lactam"},
-    "meropenem": {"carbapenem", "beta_lactam"},
-    "imipenem": {"carbapenem", "beta_lactam"},
-    "ertapenem": {"carbapenem", "beta_lactam"},
-    "sulfamethoxazole": {"sulfonamide"},
-    "sulfamethoxazole-trimethoprim": {"sulfonamide"},
-    # Misc
-    "digoxin": {"cardiac_glycoside"},
-}
-
-
-def _classes(drug: str) -> set[str]:
-    """All tokens that can match an interaction rule for this drug:
-    the canonical drug name itself plus every therapeutic class it is in."""
-    return {drug} | _DRUG_CLASSES.get(drug, set())
-
-
-# --------------------------------------------------------------------------
 # Interaction rules. Either token may be a concrete drug or a class token.
 # Format: (token_a, token_b, severity, reason)
 # A class token (e.g. "ssri") expands to cover every member of that class.
@@ -304,6 +60,8 @@ _PAIRS: list[tuple[str, str, str, str]] = [
     ("warfarin", "antiplatelet", "high", "Increased bleeding risk; INR variability"),
     ("doac", "nsaid", "moderate", "Additive bleeding risk"),
     ("doac", "antiplatelet", "moderate", "Additive bleeding risk"),
+    ("unnamed_anticoagulant", "nsaid", "high", "Bleeding risk. The chart doesn't say which blood thinner, so ask"),
+    ("unnamed_anticoagulant", "antiplatelet", "high", "Bleeding risk. The chart doesn't say which blood thinner, so ask"),
     ("anticoagulant", "anticoagulant", "high", "Duplicate anticoagulation: major bleeding risk"),
     # Warfarin CYP / metabolic interactions
     ("warfarin", "fluoroquinolone", "high", "Major INR elevation via CYP inhibition"),
@@ -366,6 +124,12 @@ _PAIRS: list[tuple[str, str, str, str]] = [
 # that share a cross-reactivity risk, with severity + reason.
 # --------------------------------------------------------------------------
 _CROSS_REACTIVITY: list[tuple[str, str, str, str]] = [
+    ("penicillin", "penicillin", "high",
+     "Allergic to another penicillin: avoid the whole family"),
+    ("cephalosporin", "cephalosporin", "moderate",
+     "Allergic to another cephalosporin: check which one and how severe it was"),
+    ("carbapenem", "carbapenem", "moderate",
+     "Allergic to another carbapenem: check which one and how severe it was"),
     ("penicillin", "cephalosporin", "moderate",
      "Penicillin allergy: ~1-2% cross-reactivity with cephalosporins (higher for 1st-gen)"),
     ("penicillin", "carbapenem", "moderate",
@@ -484,11 +248,6 @@ _TRIVIAL_COMPLAINT_MARKERS = (
 )
 
 
-def _canon(name: str) -> str:
-    n = (name or "").strip().lower()
-    return _ALIASES.get(n, n)
-
-
 # ==========================================================================
 # Cockcroft-Gault helper
 # ==========================================================================
@@ -549,9 +308,9 @@ class _CuratedSource:
         alerts: list[dict[str, Any]] = []
         seen: set[tuple[str, str, str]] = set()
         for i, a in enumerate(canon_meds):
-            a_tokens = _classes(a)
+            a_tokens = drug_names.classes(a)
             for b in canon_meds[i + 1:]:
-                b_tokens = _classes(b)
+                b_tokens = drug_names.classes(b)
                 for ta, tb, sev, reason in _PAIRS:
                     matched = (
                         (ta in a_tokens and tb in b_tokens)
@@ -574,10 +333,10 @@ class _CuratedSource:
         alerts: list[dict[str, Any]] = []
         allergy_token_set: set[str] = set()
         for a in canon_allergies:
-            allergy_token_set |= _classes(a)
+            allergy_token_set |= drug_names.classes(a)
 
         for med in canon_meds:
-            med_tokens = _classes(med)
+            med_tokens = drug_names.classes(med)
             # Direct allergy: the exact drug (or a class) is on the allergy list.
             if med in canon_allergies:
                 alerts.append({
@@ -691,7 +450,7 @@ def _duplicate_alerts(canon_meds: list[str]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     by_class: dict[str, list[str]] = {}
     for med in canon_meds:
-        for cls in _DRUG_CLASSES.get(med, set()):
+        for cls in drug_names.classes(med):
             by_class.setdefault(cls, []).append(med)
     for cls, (severity, reason) in _DUPLICATE_CLASSES.items():
         members = sorted(set(by_class.get(cls, [])))
@@ -784,8 +543,8 @@ def check(
         duplicate_therapy - duplicate-class alerts
         summary           - {highest_severity, counts, gated, suppressed[]}
     """
-    canon_meds = list(dict.fromkeys(_canon(m) for m in meds if m))
-    canon_allergies = [_canon(a) for a in (allergies or []) if a]
+    canon_meds = list(dict.fromkeys(name for m in meds if m for name in drug_names.medicines(m)))
+    canon_allergies = list(dict.fromkeys(name for a in allergies or [] if a for name in drug_names.allergens(a)))
     renal_function = crcl if crcl is not None else egfr
 
     # ---- raw detection (drug-drug + drug-allergy via the pluggable source)

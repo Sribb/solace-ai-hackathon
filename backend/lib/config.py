@@ -78,6 +78,10 @@ class Settings(BaseSettings):
     # Demo hospital seed
     demo_hospital_id: str = "demo"
     demo_hospital_name: str = "Demo Medical Center"
+    # Which hospital each phone number belongs to: {"+15551234567": "hospital-id"}
+    solace_phone_numbers: str = ""
+    # Ask for a code from an authenticator app. Always on in aws mode; this turns it on elsewhere.
+    solace_require_second_step: bool = False
     demo_clinician_pin: str = "123456"
 
     # Visits are booked on the hospital's clock. A hospital record's own "time_zone"
@@ -95,7 +99,7 @@ class Settings(BaseSettings):
     #     MUST stay false in production (it would leak login links).
     app_base_url: str = ""
     email_provider: Literal["ses", "console"] = "ses"
-    email_from: str = "Solace <no-reply@solace.health>"
+    email_from: str = "Solace <no-reply@mysolaceclinic.com>"
     email_dev_echo: bool = False
     magic_link_ttl_seconds: int = 900  # 15-minute single-use login links
 
@@ -169,6 +173,27 @@ def assert_deployment_is_configured(mode: str) -> None:
             "and clinician JWTs are signed with the dev key committed to this "
             "repo, so every token would be forgeable. Set SOLACE_MODE=aws, or "
             "SOLACE_MODE=hosted for the demo without AWS."
+        )
+
+
+_COVERED_AI = {"CLAUDE_PROVIDER": "bedrock", "TRANSCRIPTION_PROVIDER": "aws", "TTS_PROVIDER": "aws"}
+
+
+def assert_ai_is_covered() -> None:
+    """Real patients' words may only go to AI services the AWS agreement covers (COMP-005).
+
+    One setting is enough to send them to a company we have no health-data agreement with,
+    and the container deploy script did exactly that. So it stops the start, not a feature.
+    """
+    import os  # noqa: PLC0415
+
+    if settings.solace_mode != "aws":
+        return
+    wrong = [f"{name}={os.environ[name]!r} (needs {want!r})" for name, want in _COVERED_AI.items()
+             if os.environ.get(name, want).lower() != want]
+    if wrong:
+        raise RuntimeError(
+            "Refusing to start: patient data would go to an AI service outside the AWS agreement. " + ", ".join(wrong)
         )
 
 

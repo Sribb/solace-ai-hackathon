@@ -4,7 +4,6 @@ be answered by a different copy of the server.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import time
@@ -42,12 +41,14 @@ def _now_iso() -> str:
 
 
 def hash_phone(phone: str) -> str:
-    """Last-4 + sha256 hash, so call rows don't store raw PII numbers in plaintext."""
-    if not phone:
-        return ""
-    last4 = phone[-4:] if len(phone) >= 4 else phone
-    h = hashlib.sha256(phone.encode()).hexdigest()[:16]
-    return f"{last4}:{h}"
+    """What a call or booking keeps instead of the number: its last four digits and a keyed hash.
+
+    A plain hash was here before. With the last four digits next to it, a laptop could try
+    every number and get the real one back in under a second.
+    """
+    from services import sms  # noqa: PLC0415
+
+    return sms.hash_phone(phone) if phone else ""
 
 
 def start(*, hospital_id: str, caller_phone: str | None, language: str, channel: str,
@@ -166,38 +167,6 @@ def end(call_id: str, *, disposition: str) -> None:
     _save(rec)
 
 
-def list_recent(*, hospital_id: str, limit: int = 20) -> list[dict[str, Any]]:
-    if settings.solace_mode == "aws":
-        return _ddb_query_recent(hospital_id, limit)
-    rows = shared_store.in_group(_KIND, hospital_id)
-    rows.sort(key=lambda r: r.get("started_at", ""), reverse=True)
-    return rows[:limit]
-
-
-def stats(*, hospital_id: str) -> dict[str, Any]:
-    rows = list_recent(hospital_id=hospital_id, limit=200)
-    if not rows:
-        return {"total": 0, "intents": {}, "escalations": 0, "avg_duration_seconds": 0}
-    intents: dict[str, int] = {}
-    escalations = 0
-    total_duration = 0
-    duration_count = 0
-    for r in rows:
-        if r.get("intent"):
-            intents[r["intent"]] = intents.get(r["intent"], 0) + 1
-        if r.get("escalation"):
-            escalations += 1
-        if r.get("duration_seconds"):
-            total_duration += int(r["duration_seconds"])
-            duration_count += 1
-    return {
-        "total": len(rows),
-        "intents": intents,
-        "escalations": escalations,
-        "avg_duration_seconds": int(total_duration / duration_count) if duration_count else 0,
-    }
-
-
 # --- DynamoDB I/O --------------------------------------------------------------------
 
 
@@ -231,22 +200,6 @@ def _ddb_get(call_id: str) -> dict[str, Any] | None:
     except Exception as e:  # noqa: BLE001
         log.warning("calls DDB get failed: %s", e)
         return None
-
-
-def _ddb_query_recent(hospital_id: str, limit: int) -> list[dict[str, Any]]:
-    try:
-        from boto3.dynamodb.conditions import Key  # noqa: PLC0415
-        from db.storage import _from_ddb  # noqa: PLC0415
-        resp = _table().query(
-            IndexName="hospital_id-started_at-index",
-            KeyConditionExpression=Key("hospital_id").eq(hospital_id),
-            ScanIndexForward=False,
-            Limit=limit,
-        )
-        return [_from_ddb(it) for it in resp.get("Items", [])]
-    except Exception as e:  # noqa: BLE001
-        log.warning("calls DDB query failed: %s", e)
-        return []
 
 
 def _seconds_between(a_iso: str, b_iso: str) -> int:

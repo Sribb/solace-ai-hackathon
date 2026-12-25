@@ -13,14 +13,16 @@ Both converge on a single-use magic-link invite email (Phase 1 spine).
 from __future__ import annotations
 
 import logging
+from html import escape
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
-from pydantic import BaseModel
+from pydantic import Field
 
 from db import storage
-from lib import accounts, audit as _audit, blocklist, quota
-from lib.auth import require_clinician
+from lib import accounts, audit as _audit, blocklist, client_ip, quota, sessions, site_links
+from lib.auth import audit, require_clinician
 from lib.config import settings
+from lib.limits import Body
 from services import email as email_service
 
 log = logging.getLogger(__name__)
@@ -35,23 +37,14 @@ def _require_admin(caller: dict) -> None:
         raise HTTPException(status_code=403, detail="Admin access required.")
 
 
-def _frontend_base(request: Request | None) -> str:
-    if settings.app_base_url:
-        return settings.app_base_url.rstrip("/")
-    if request is not None:
-        origin = request.headers.get("origin") or request.headers.get("referer")
-        if origin:
-            return origin.split("/h/")[0].rstrip("/")
-    return ""
-
-
-def _send_invite(hospital_id: str, email: str, name: str, role: str, request: Request | None) -> dict:
+def _send_invite(hospital_id: str, email: str, name: str, role: str) -> dict:
     """Mint an invite magic token and email it. Returns the email send result."""
+    site = site_links.frontend_base()
     raw = accounts.issue_magic_token(
         hospital_id=hospital_id, email=email, purpose="invite", role=role, name=name,
     )
     hospital = storage.get_hospital(hospital_id) or {}
-    link = f"{_frontend_base(request)}/h/{hospital_id}/auth/verify?token={raw}"
+    link = f"{site}/h/{hospital_id}/auth/verify?token={raw}"
     result = email_service.send_magic_link(
         to=email, link=link, hospital_name=hospital.get("name", hospital_id), purpose="invite",
     )
@@ -61,10 +54,10 @@ def _send_invite(hospital_id: str, email: str, name: str, role: str, request: Re
 
 
 # ---- Teammate invites (admin) ------------------------------------------------------
-class InviteBody(BaseModel):
-    email: str
-    name: str | None = None
-    role: str = "clinician"
+class InviteBody(Body):
+    email: str = Field(..., max_length=254)
+    name: str | None = Field(None, max_length=120)
+    role: str = Field("clinician", max_length=32)
 
 
 @router.post("/invites")
@@ -81,7 +74,7 @@ def create_invite(
     email = body.email.strip()
     name = (body.name or email.split("@")[0]).strip()
 
-    result = _send_invite(hospital_id, email, name, role, request)
+    result = _send_invite(hospital_id, email, name, role)
     _audit.record(
         clinician_id=caller.get("clinician_id"), clinician_name=caller.get("name"),
         action="onboarding.invite_sent", status_code=200,
@@ -115,11 +108,53 @@ def list_care_team(
     return {"members": members, "count": len(members)}
 
 
+@router.post("/care-team/{clinician_id}/reset-second-step")
+def reset_second_step(
+    hospital_id: str = Path(...),
+    clinician_id: str = Path(..., max_length=64),
+    request: Request = None,
+    caller: dict = Depends(require_clinician),
+) -> dict:
+    """For a lost phone. Ends their sessions, and they set up a new code when they next sign in."""
+    _teammate(hospital_id, clinician_id, caller)
+    accounts.reset_second_step(clinician_id)
+    sessions.end_all(clinician_id)
+    audit(caller, "auth.second_step_reset", request=request, target_id=clinician_id, status_code=200)
+    return {"reset": True}
+
+
+@router.delete("/care-team/{clinician_id}")
+def remove_teammate(
+    hospital_id: str = Path(...),
+    clinician_id: str = Path(..., max_length=64),
+    request: Request = None,
+    caller: dict = Depends(require_clinician),
+) -> dict:
+    """For someone who left. They are signed out everywhere and can't sign in again."""
+    person = _teammate(hospital_id, clinician_id, caller)
+    # An admin can't take themselves off, so a team always keeps at least one.
+    if clinician_id == caller.get("clinician_id"):
+        raise HTTPException(status_code=409, detail="You can't remove yourself. Ask another admin to do it.")
+    accounts.remove_clinician(person)
+    sessions.end_all(clinician_id)
+    audit(caller, "care_team.removed", request=request, target_id=clinician_id, status_code=200)
+    return {"removed": True}
+
+
+def _teammate(hospital_id: str, clinician_id: str, caller: dict) -> dict:
+    """The person an admin picked, if they are on that admin's own team."""
+    _require_admin(caller)
+    person = accounts.get_clinician(clinician_id)
+    if not person or person.get("hospital_id") != hospital_id:
+        raise HTTPException(status_code=404, detail="We can't find that person on your team.")
+    return person
+
+
 # ---- Request to join (public) ------------------------------------------------------
-class AccessRequestBody(BaseModel):
-    email: str
-    name: str
-    note: str | None = None
+class AccessRequestBody(Body):
+    email: str = Field(..., max_length=254)
+    name: str = Field(..., max_length=120)
+    note: str | None = Field(None, max_length=1_000)
 
 
 @router.post("/access-requests")
@@ -132,12 +167,7 @@ def request_access(
     if body is None or not body.email.strip() or not body.name.strip():
         raise HTTPException(status_code=400, detail="name + email required")
 
-    source_ip = None
-    user_agent = None
-    if request is not None:
-        source_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else None)
-        user_agent = request.headers.get("user-agent")
-    identity = quota.identity_of(source_ip, user_agent)
+    source_ip, user_agent, identity = client_ip.caller(request)
     blocklist.enforce(identity, source_ip=source_ip)
     quota.check_and_consume(identity, "onboarding.access_request", source_ip=source_ip)
 
@@ -156,7 +186,7 @@ def request_access(
             email_service.send_email(
                 to=admin["email"],
                 subject=f"Access request for {hospital_id} on Solace",
-                html=f"<p>{body.name.strip()} ({body.email.strip()}) requested access to your "
+                html=f"<p>{escape(body.name.strip())} ({escape(body.email.strip())}) requested access to your "
                      f"Solace workspace. Review it in your onboarding panel.</p>",
                 text=f"{body.name.strip()} ({body.email.strip()}) requested access. "
                      f"Approve or deny it in your Solace onboarding panel.",
@@ -191,7 +221,7 @@ def approve_request(
     if req.get("status") != "pending":
         raise HTTPException(status_code=409, detail=f"request already {req.get('status')}")
 
-    result = _send_invite(hospital_id, req["email"], req.get("name", ""), "clinician", request)
+    result = _send_invite(hospital_id, req["email"], req.get("name", ""), "clinician")
     accounts.set_access_request_status(request_id, "approved", decided_by=caller.get("clinician_id"))
     _audit.record(
         clinician_id=caller.get("clinician_id"), clinician_name=caller.get("name"),

@@ -1,4 +1,6 @@
-# Solace Health, Inc. — HIPAA Compliance Due-Diligence Package
+# Solace: HIPAA due-diligence package (draft)
+
+> **This is a draft plan, not a record of what is in place.** As of December 24, 2026 no hospital uses Solace with real patients, no health-data agreement is signed with Amazon, Twilio or any hospital, no security or privacy officer is named, and none of the policies below are in force. Controls described here exist in code or setup scripts and are not running for any clinic. For what is true today, read [the checklist](HIPAA_CHECKLIST.md) and [SECURITY.md](../SECURITY.md). Don't give this file to a hospital as proof of anything.
 
 **Document classification:** Confidential — Business Associate Readiness  
 **Prepared by:** Solace Engineering  
@@ -32,7 +34,7 @@
 
 ## 1. Purpose and Scope
 
-This document is the due-diligence package that Solace Health, Inc. ("Solace") prepares and maintains as part of its obligation under the HIPAA Security Rule, Privacy Rule, and Breach Notification Rule. It serves three purposes:
+This document is the due-diligence package that Srideepya LLC, doing business as Solace ("Solace"), is preparing as part of its obligation under the HIPAA Security Rule, Privacy Rule, and Breach Notification Rule. It serves three purposes:
 
 1. **BAA readiness.** Demonstrates to prospective covered entities (hospitals, health systems, clinics) that Solace has implemented the safeguards required before a Business Associate Agreement may be executed under 45 CFR 164.502(e).
 
@@ -76,7 +78,7 @@ Where this document refers to an implementation specification as **(R)**, the sp
 
 | | |
 |---|---|
-| **Legal entity** | Solace Health, Inc. |
+| **Legal entity** | Srideepya LLC, doing business as Solace |
 | **HIPAA role** | Business Associate |
 | **Product** | AI-assisted patient intake, triage, and clinical decision support for emergency departments |
 | **Deployment model** | Single-tenant AWS deployment per covered entity; shared-nothing architecture |
@@ -97,7 +99,7 @@ Where this document refers to an implementation specification as **(R)**, the sp
 | Injury photograph | Biometric / clinical | S3 `solace-media-{account}` | 30-min TTL post-discharge | SSE-KMS, CMK |
 | Insurance card photo | Direct identifiers (member ID, group, name) | S3 `solace-media-{account}` | 30-min TTL post-discharge | SSE-KMS, CMK |
 | Insurance member ID | Health plan beneficiary number | DynamoDB `solace-patients` | 30-min TTL post-discharge | AES-256, CMK |
-| Phone number | Telephone number | Never stored in plaintext. SHA-256 hash stored in `patient_phone_hash` field. Used only in-flight for SMS delivery. | Hash retained; raw discarded in-flight | AES-256, CMK (hash only) |
+| Phone number | Telephone number | Never stored in plaintext. Last four digits and a keyed hash (HMAC-SHA256) stored in `patient_phone_hash` field. Used only in-flight for SMS delivery. | Hash retained; raw discarded in-flight | AES-256, CMK (hash only) |
 | ESI triage level | Clinical assessment | DynamoDB `solace-patients` | 30-min TTL post-discharge | AES-256, CMK |
 | Clinical scribe note | Clinical narrative | DynamoDB `solace-patients` | 30-min TTL post-discharge | AES-256, CMK |
 | Appointment records | Patient-provider relationship | DynamoDB `solace-appointments` | Standard DDB TTL | AES-256, CMK |
@@ -143,7 +145,7 @@ Solace implements data minimization at multiple layers:
 
 **Post-encounter TTL.** When a clinician marks a patient as seen, the DynamoDB TTL on that patient record drops from the default 24-hour window to 30 minutes. Within that window, the EHR write-back hook pushes the encounter note to the hospital's connected EHR. After TTL expiration, DynamoDB sweeps the row. Raw transcript, photographs, and AI logs are removed from Solace systems entirely.
 
-**Phone number hashing.** Raw telephone numbers are used only in-flight for SMS delivery (appointment confirmations, discharge instructions). Before storage, all phone numbers are hashed using SHA-256 truncated to 16 hex characters, prefixed with the last 4 digits for display. The raw number is never persisted to DynamoDB or included in workflow event contexts.
+**Phone number hashing.** Raw telephone numbers are used only in-flight for SMS delivery (appointment confirmations, discharge instructions). Before storage, all phone numbers are hashed with a secret key (HMAC-SHA256), truncated to 16 hex characters, prefixed with the last 4 digits for display. The raw number is never persisted to DynamoDB or included in workflow event contexts.
 
 **Workflow context isolation.** The workflow automation engine fires events (e.g., `patient.checked_in`, `patient.discharged`) that hospitals can wire to external channels (Slack webhooks, SMS). These event contexts are explicitly constructed with only non-PHI or minimally identifying fields. Raw phone numbers, insurance details, and clinical narratives are excluded from all workflow contexts to prevent PHI leakage through external integrations.
 
@@ -196,7 +198,7 @@ The risk assessment follows the NIST SP 800-30 framework:
 |---|---|---|
 | Risk analysis — (a)(1)(ii)(A) | **(R)** | Enterprise-wide risk assessment documented in Section 5 above. Covers all ePHI assets, data flows, threat/vulnerability pairings, and risk ratings. Reviewed annually. |
 | Risk management — (a)(1)(ii)(B) | **(R)** | Risk register maintained with remediation owners and deadlines (Section 15). Controls implemented to reduce identified risks to reasonable levels. |
-| Sanction policy — (a)(1)(ii)(C) | **(R)** | Workforce members who violate security policies are subject to disciplinary action up to and including termination. Sanction policy documented in P-003 (Workforce Sanctions Policy). |
+| Sanction policy — (a)(1)(ii)(C) | **(R)** | Planned. P-003 (Workforce Sanctions Policy) is not written yet. |
 | Information system activity review — (a)(1)(ii)(D) | **(R)** | Dual-write audit log records every data access, modification, and administrative action. Clinician ID, action, patient ID, timestamp, source IP, and HTTP status code captured. DynamoDB hot storage (90-day TTL) for active review; S3 archive (6-year retention) for investigations. CloudWatch alarms trigger on anomalous patterns (Lambda errors > 5/5min, WAF blocks > 50/5min, DDB throttles). |
 
 ### 6.2 Assigned Security Responsibility — 164.308(a)(2)
@@ -208,8 +210,8 @@ The risk assessment follows the NIST SP 800-30 framework:
 | Specification | Type | Implementation |
 |---|---|---|
 | Authorization and/or supervision — (a)(3)(ii)(A) | **(A)** | Implemented. Access to production AWS accounts requires MFA. IAM policies follow least-privilege. Scoped IAM developer policy limits access to Solace-specific resources only. |
-| Workforce clearance procedure — (a)(3)(ii)(B) | **(A)** | Implemented. Background checks required before granting access to systems that store or process ePHI. |
-| Termination procedures — (a)(3)(ii)(C) | **(A)** | Implemented. Offboarding checklist includes: IAM user deletion, JWT signing key rotation, GitHub access revocation, VPN credential revocation. |
+| Workforce clearance procedure — (a)(3)(ii)(B) | **(A)** | Planned. No check has been done yet. |
+| Termination procedures — (a)(3)(ii)(C) | **(A)** | In the app: removing a teammate ends their sessions at once. For Solace staff: a written offboarding list is planned. |
 
 ### 6.4 Information Access Management — 164.308(a)(4)
 
@@ -223,28 +225,28 @@ The risk assessment follows the NIST SP 800-30 framework:
 
 | Specification | Type | Implementation |
 |---|---|---|
-| Security reminders — (a)(5)(ii)(A) | **(A)** | Implemented. Engineering team receives security advisory digests. Dependabot and Snyk monitor dependency vulnerabilities. |
+| Security reminders — (a)(5)(ii)(A) | **(A)** | Partly in place. Packages are checked by hand before each push. The automatic check is written and not switched on yet. Staff reminders are planned. |
 | Protection from malicious software — (a)(5)(ii)(B) | **(A)** | Implemented. WAFv2 rules block known bad inputs and exploit patterns. Content guard scans all text inputs for prompt injection. Upload validation (magic bytes, Pillow decode, EXIF strip) prevents malicious file payloads. Lambda containers rebuilt from hardened base images. |
 | Log-in monitoring — (a)(5)(ii)(C) | **(A)** | Implemented. Failed login attempts tracked atomically in DynamoDB. 5 failures in 15 minutes triggers 30-minute lockout. All login attempts (success and failure) audit-logged with source IP and clinician ID. |
 | Password management — (a)(5)(ii)(D) | **(A)** | Implemented. Clinician PINs stored as bcrypt hashes (cost factor 12) in Secrets Manager. PINs never logged, never transmitted in URLs. Rotation script available. SMART-on-FHIR PKCE flow for EHR-credentialed login eliminates local password management for those deployments. |
 
 ### 6.6 Security Incident Procedures — 164.308(a)(6)
 
-**(R) Response and reporting — (a)(6)(ii).** Documented in P-006 (Security Incident Response Plan). Incident detected via: CloudWatch alarms (13 configured), audit log anomaly review, blocklist trigger events, workforce reporting. Response includes: containment (Lambda function disable, WAF IP block), investigation (audit log forensics, CloudTrail event review), notification (per Section 11), and post-incident review.
+**(R) Response and reporting — (a)(6)(ii).** P-006 (Security Incident Response Plan) is not written yet. Incident detected via: CloudWatch alarms (13 configured), audit log anomaly review, blocklist trigger events, workforce reporting. Response includes: containment (Lambda function disable, WAF IP block), investigation (audit log forensics, CloudTrail event review), notification (per Section 11), and post-incident review.
 
 ### 6.7 Contingency Plan — 164.308(a)(7)
 
 | Specification | Type | Implementation |
 |---|---|---|
 | Data backup plan — (a)(7)(ii)(A) | **(R)** | DynamoDB point-in-time recovery enabled. S3 versioning enabled on media and audit buckets. Audit archive writes are append-only (no delete capability in application layer). |
-| Disaster recovery plan — (a)(7)(ii)(B) | **(R)** | AWS Lambda + DynamoDB + S3 architecture is inherently multi-AZ. Recovery procedures documented for: KMS key recovery (AWS key material), Secrets Manager rotation, DynamoDB table restore from PITR. RTO: < 1 hour. RPO: < 5 minutes (DDB PITR granularity). |
-| Emergency mode operation plan — (a)(7)(ii)(C) | **(R)** | Fallback paths built into application: clinical heuristic simulation when ML models unavailable, OpenAI Whisper fallback when AWS Transcribe unavailable, ElevenLabs fallback when AWS Polly unavailable. Degraded-mode operation logged and alerted. |
-| Testing and revision procedures — (a)(7)(ii)(D) | **(A)** | Implemented. Contingency procedures tested quarterly. Results documented and plans revised as needed. |
+| Disaster recovery plan — (a)(7)(ii)(B) | **(R)** | AWS Lambda + DynamoDB + S3 architecture is inherently multi-AZ. Recovery procedures documented for: KMS key recovery (AWS key material), Secrets Manager rotation, DynamoDB table restore from PITR. Recovery time has not been measured. |
+| Emergency mode operation plan — (a)(7)(ii)(C) | **(R)** | Fallback paths built into application: clinical rules when ML models are unavailable. A clinic never falls back to an AI service outside the AWS agreement: the server refuses to start with one. Degraded-mode operation logged and alerted. |
+| Testing and revision procedures — (a)(7)(ii)(D) | **(A)** | Planned. No restore has been practiced yet. |
 | Applications and data criticality analysis — (a)(7)(ii)(E) | **(A)** | Implemented. Tier 1 (critical): intake pipeline, triage engine, patient data store. Tier 2 (important): EHR integration, TTS, workflow automation. Tier 3 (operational): voice simulator, demo tooling. |
 
 ### 6.8 Evaluation — 164.308(a)(8)
 
-**(R)** Annual technical and non-technical evaluation of security controls. Includes penetration testing of patient-facing endpoints, IAM policy review, WAF rule effectiveness analysis, and audit log completeness verification.
+**(R)** Planned, and not done yet. A yearly evaluation of security controls that includes penetration testing of patient-facing endpoints, IAM policy review, WAF rule effectiveness analysis, and audit log completeness verification.
 
 ---
 
@@ -287,7 +289,7 @@ Solace operates exclusively on AWS managed infrastructure. There are no Solace-o
 | Specification | Type | Implementation |
 |---|---|---|
 | Unique user identification — (a)(2)(i) | **(R)** | Each clinician has a unique `clinician_id` assigned at provisioning time. JWT tokens include the clinician's ID and hospital scope. All audit log entries record the acting clinician's ID. Patient-facing endpoints are unauthenticated by design (the patient is the subject of the PHI, not an unauthorized third party). |
-| Emergency access procedure — (a)(2)(ii) | **(R)** | Break-glass access to production DynamoDB tables via AWS Console with root account MFA. Emergency access events generate CloudTrail entries and trigger the `solace-lambda-errors` alarm. Documented in P-012 (Emergency Access Procedure). |
+| Emergency access procedure — (a)(2)(ii) | **(R)** | Break-glass access to production DynamoDB tables via AWS Console with root account MFA. Emergency access events generate CloudTrail entries and trigger the `solace-lambda-errors` alarm. P-012 (Emergency Access Procedure) is not written yet. |
 | Automatic logoff — (a)(2)(iii) | **(A)** | Implemented. Clinician sessions have an idle timeout enforced in the frontend session manager. After the timeout period, the session is cleared from `localStorage` and the clinician must re-authenticate. |
 | Encryption and decryption — (a)(2)(iv) | **(A)** | Implemented. All ePHI encrypted at rest using AES-256 via a single customer-managed KMS key (`alias/solace`). Key policy restricts usage to the Solace AWS account. Annual automatic rotation enabled. Key material never leaves AWS KMS HSMs (FIPS 140-2 Level 3). |
 
@@ -387,7 +389,7 @@ Explicit patient authorization is required before any PHI flows to AI processing
 
 Solace supports both Safe Harbor (164.514(b)) and Expert Determination (164.514(a)) methods:
 
-- **Safe Harbor implementation:** Content guard applies 15 regex patterns covering all textual Safe Harbor identifiers. EXIF stripping removes embedded device/location metadata from photographs. Phone numbers hashed with SHA-256 before storage.
+- **Safe Harbor implementation:** Content guard applies 15 regex patterns covering all textual Safe Harbor identifiers. EXIF stripping removes embedded device/location metadata from photographs. Phone numbers hashed with a secret key before storage.
 - **Workflow contexts:** Constructed to exclude PHI, enabling external integrations (Slack, webhooks) without triggering de-identification requirements.
 
 ---
@@ -448,10 +450,10 @@ Per 45 CFR 164.504(e)(2), every Solace BAA includes the following provisions:
 
 | Vendor | Service | PHI Exposure | BAA Status |
 |---|---|---|---|
-| Amazon Web Services | Infrastructure (Lambda, DynamoDB, S3, KMS, Secrets Manager) | Full ePHI storage and processing | AWS BAA executed. Covers all services used by Solace. |
-| Amazon Web Services — Bedrock | AI inference (Claude Sonnet) | Transcripts (post-redaction), clinical context | Covered under AWS BAA. Bedrock is a HIPAA-eligible service. Zero data retention confirmed. |
-| Amazon Web Services — Transcribe | Speech-to-text | Audio recordings | Covered under AWS BAA. Transcribe is a HIPAA-eligible service. |
-| Amazon Web Services — Polly | Text-to-speech | Patient names, care instructions | Covered under AWS BAA. Polly is a HIPAA-eligible service. |
+| Amazon Web Services | Infrastructure (Lambda, DynamoDB, S3, KMS, Secrets Manager) | Full ePHI storage and processing | Not signed yet. Must be signed before any real record is stored. |
+| Amazon Web Services — Bedrock | AI inference (Claude Sonnet) | Transcripts (post-redaction), clinical context | Would be covered once the AWS BAA is signed. Bedrock is a HIPAA-eligible service. Data retention terms still to be confirmed. |
+| Amazon Web Services — Transcribe | Speech-to-text | Audio recordings | Would be covered once the AWS BAA is signed. Transcribe is a HIPAA-eligible service. |
+| Amazon Web Services — Polly | Text-to-speech | Patient names, care instructions | Would be covered once the AWS BAA is signed. Polly is a HIPAA-eligible service. |
 | Twilio | SMS delivery, voice telephony | Phone numbers (in-flight), patient names in SMS body | Twilio BAA required before production SMS/voice deployment. Twilio offers HIPAA-eligible products with signed BAA. |
 
 ### 13.2 Vendors Without PHI Exposure
@@ -459,7 +461,7 @@ Per 45 CFR 164.504(e)(2), every Solace BAA includes the following provisions:
 | Vendor | Service | PHI Exposure | BAA Required |
 |---|---|---|---|
 | GitHub | Source code hosting | None (no PHI in code) | No |
-| CloudFront (CDN) | Static asset delivery | None (static JS/CSS only) | Covered under AWS BAA |
+| CloudFront (CDN) | Static asset delivery | None (static JS/CSS only) | Would be covered once the AWS BAA is signed |
 
 ### 13.3 Fallback Providers
 
@@ -479,24 +481,24 @@ Per 45 CFR 164.316, all policies and procedures must be maintained in written fo
 
 | Policy ID | Title | CFR Reference | Status |
 |---|---|---|---|
-| P-001 | Security Risk Assessment Policy | 164.308(a)(1)(ii)(A) | Active |
-| P-002 | Risk Management and Remediation Policy | 164.308(a)(1)(ii)(B) | Active |
-| P-003 | Workforce Sanctions Policy | 164.308(a)(1)(ii)(C) | Active |
-| P-004 | Information System Activity Review Policy | 164.308(a)(1)(ii)(D) | Active |
-| P-005 | Workforce Security and Access Management Policy | 164.308(a)(3), 164.308(a)(4) | Active |
-| P-006 | Security Incident Response Plan | 164.308(a)(6)(ii) | Active |
-| P-007 | Contingency and Disaster Recovery Plan | 164.308(a)(7) | Active |
-| P-008 | Security Awareness and Training Policy | 164.308(a)(5) | Active |
-| P-009 | Physical Safeguard and Workstation Policy | 164.310 | Active |
-| P-010 | Access Control and Authentication Policy | 164.312(a), 164.312(d) | Active |
-| P-011 | Encryption and Transmission Security Policy | 164.312(a)(2)(iv), 164.312(e) | Active |
-| P-012 | Emergency Access Procedure | 164.312(a)(2)(ii) | Active |
-| P-013 | Audit Controls and Logging Policy | 164.312(b) | Active |
-| P-014 | Breach Notification and Response Policy | 164.400–414 | Active |
-| P-015 | Business Associate and Subcontractor Management Policy | 164.314, 164.504 | Active |
-| P-016 | Data Retention and Disposal Policy | 164.310(d), 164.530(j) | Active |
-| P-017 | Privacy Practices and Minimum Necessary Policy | 164.502, 164.514 | Active |
-| P-018 | Patient Rights and Access Policy | 164.524, 164.526, 164.528 | Active |
+| P-001 | Security Risk Assessment Policy | 164.308(a)(1)(ii)(A) | Not written yet |
+| P-002 | Risk Management and Remediation Policy | 164.308(a)(1)(ii)(B) | Not written yet |
+| P-003 | Workforce Sanctions Policy | 164.308(a)(1)(ii)(C) | Not written yet |
+| P-004 | Information System Activity Review Policy | 164.308(a)(1)(ii)(D) | Not written yet |
+| P-005 | Workforce Security and Access Management Policy | 164.308(a)(3), 164.308(a)(4) | Not written yet |
+| P-006 | Security Incident Response Plan | 164.308(a)(6)(ii) | Not written yet |
+| P-007 | Contingency and Disaster Recovery Plan | 164.308(a)(7) | Not written yet |
+| P-008 | Security Awareness and Training Policy | 164.308(a)(5) | Not written yet |
+| P-009 | Physical Safeguard and Workstation Policy | 164.310 | Not written yet |
+| P-010 | Access Control and Authentication Policy | 164.312(a), 164.312(d) | Not written yet |
+| P-011 | Encryption and Transmission Security Policy | 164.312(a)(2)(iv), 164.312(e) | Not written yet |
+| P-012 | Emergency Access Procedure | 164.312(a)(2)(ii) | Not written yet |
+| P-013 | Audit Controls and Logging Policy | 164.312(b) | Not written yet |
+| P-014 | Breach Notification and Response Policy | 164.400–414 | Not written yet |
+| P-015 | Business Associate and Subcontractor Management Policy | 164.314, 164.504 | Not written yet |
+| P-016 | Data Retention and Disposal Policy | 164.310(d), 164.530(j) | Not written yet |
+| P-017 | Privacy Practices and Minimum Necessary Policy | 164.502, 164.514 | Not written yet |
+| P-018 | Patient Rights and Access Policy | 164.524, 164.526, 164.528 | Not written yet |
 
 ---
 
@@ -511,7 +513,7 @@ Per 45 CFR 164.316, all policies and procedures must be maintained in written fo
 | R-005 | PHI leakage through workflow webhooks | Low | High | Low | Explicit context construction, phone excluded, no clinical narrative in context | Engineering Lead | Mitigated |
 | R-006 | EXIF metadata in uploaded photos | Very Low | Medium | Low | Pillow EXIF strip + JPEG re-encode | Engineering Lead | Mitigated |
 | R-007 | S3 bucket misconfiguration | Low | High | Low | Public access blocked, presigned-only, TLS-only policy, CMK | Security Officer | Mitigated |
-| R-008 | Fallback AI provider without BAA | Medium | High | High | Fallback providers disabled by default; configuration flag controls activation | Security Officer | Open — BAA execution required before enabling any fallback provider |
+| R-008 | Fallback AI provider without BAA | Low | High | Low | The server refuses to start in a clinic with any AI provider outside AWS | Security Officer | Mitigated |
 | R-009 | Security Officer not yet formally assigned | — | — | High | Pre-BAA requirement documented | CEO | Open — must be completed before first BAA execution |
 | R-010 | Workforce training records not yet formalized | — | — | Medium | Training policy drafted; completion tracking to be implemented | Security Officer | Open |
 
@@ -522,9 +524,9 @@ Per 45 CFR 164.316, all policies and procedures must be maintained in written fo
 | Item | Description | Priority | Target Date | Owner | Status |
 |---|---|---|---|---|---|
 | REM-001 | Formally designate Security Officer and Privacy Officer | Critical | Before first BAA | CEO | Open |
-| REM-002 | Execute AWS BAA (if not already in place) | Critical | Before first BAA | Security Officer | Verify |
+| REM-002 | Execute AWS BAA | Critical | Before first BAA | Security Officer | Open |
 | REM-003 | Execute Twilio BAA for production SMS/voice | Critical | Before production SMS enablement | Security Officer | Open |
-| REM-004 | Formalize and distribute written policies P-001 through P-018 | High | 30 days after officer designation | Security Officer | In Progress |
+| REM-004 | Formalize and distribute written policies P-001 through P-018 | High | 30 days after officer designation | Security Officer | Open |
 | REM-005 | Conduct initial workforce HIPAA training; document completion records | High | 30 days after officer designation | Security Officer | Open |
 | REM-006 | Execute BAAs with any fallback AI providers before enabling them | High | Before enabling fallback | Security Officer | Open |
 | REM-007 | Schedule first annual penetration test | Medium | 60 days after first BAA | Security Officer | Open |
@@ -539,7 +541,8 @@ Per 45 CFR 164.316, all policies and procedures must be maintained in written fo
 | Version | Date | Author | Description |
 |---|---|---|---|
 | 1.0 | 2026-05-07 | Solace Engineering | Initial due-diligence package. Covers all 45 CFR 164 Subparts C, D, E requirements. Risk assessment, control inventory, BAA provisions, vendor management, and remediation plan. |
+| 1.1 | 2026-12-24 | Solace Engineering | Marked as a draft. Company name corrected. Claims about signed agreements, policies, training and testing changed to what is true today. |
 
 ---
 
-*This document is maintained by the Solace Security Officer and reviewed annually per 45 CFR 164.308(a)(8). All changes are version-controlled in the repository at `docs/HIPAA_COMPLIANCE_DUE_DILIGENCE.md` and subject to the same 6-year retention requirement as all HIPAA compliance documentation.*
+*Once a Security Officer is named, they will maintain this document and review it annually per 45 CFR 164.308(a)(8). All changes are version-controlled in the repository at `docs/HIPAA_COMPLIANCE_DUE_DILIGENCE.md` and subject to the same 6-year retention requirement as all HIPAA compliance documentation.*

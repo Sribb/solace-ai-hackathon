@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, File, Form, HTTPException, Path, Request, UploadFile
 
 from db import media, storage
-from lib import ai_log, blocklist, consent, content_guard, idempotency, quota, uploads
+from lib import ai_log, blocklist, client_ip, consent, content_guard, idempotency, quota, uploads
 from lib.config import settings
 from services import intake_pipeline, transcription, vision
 from services.workflows import engine as workflow_engine
@@ -19,11 +19,6 @@ from services.workflows import engine as workflow_engine
 _readable_offline = intake_pipeline.readable_offline
 _translate_to_english = intake_pipeline.translate_to_english
 
-
-def _source_ip(req: Request | None) -> str | None:
-    if req is None:
-        return None
-    return req.headers.get("x-forwarded-for", req.client.host if req.client else None)
 
 log = logging.getLogger(__name__)
 
@@ -46,16 +41,12 @@ async def create_intake(
     consent_granted: str | None = Form(None, max_length=16),
     consent_version: str | None = Form(None, max_length=16),
     preferred_language: str | None = Form(None, max_length=16),
-    # EHR auto-pop carry-through: when the patient was matched to a FHIR Patient
-    # at intake time, pass that id forward so the clinician-side EHR lookup can
-    # fetch the same record by id rather than re-searching by name.
-    ehr_fhir_id: str | None = Form(None, max_length=128),
-    ehr_match_source: str | None = Form(None, max_length=64),
+    # "true" to use the hospital record found for this check-in. Which record that is
+    # was settled on the server (routers/identity.py) and never comes from here.
+    use_matched_record: str | None = Form(None, max_length=8),
     request: Request = None,
 ) -> dict[str, Any]:
-    src_ip = _source_ip(request)
-    ua = request.headers.get("user-agent") if request else None
-    identity = quota.identity_of(src_ip, ua)
+    src_ip, ua, identity = client_ip.caller(request)
 
     # Auto-block check FIRST — short-circuits identities flagged as abusive
     blocklist.enforce(identity, source_ip=src_ip)
@@ -90,7 +81,8 @@ async def create_intake(
     # Intake nonce check — binds to caller IP + User-Agent (see lib/intake_nonce.py)
     from lib import intake_nonce  # noqa: PLC0415
 
-    intake_nonce.require(hospital_id, intake_token, source_ip=src_ip, user_agent=ua)
+    visit = intake_nonce.require(hospital_id, intake_token, source_ip=src_ip, user_agent=ua)
+    match = (visit.get("match") or {}) if use_matched_record == "true" else {}
 
     # Identity-bound request quota (second layer on top of API GW per-route throttle)
     quota.check_and_consume(identity, "intake.submit", source_ip=src_ip)
@@ -155,7 +147,7 @@ async def create_intake(
             # Anyone can open the public demo's board, and there is no vision
             # model behind it. A photo would be exposed and never read.
             raise HTTPException(status_code=422, detail="Photos are turned off in the public demo.")
-        source_ip = _source_ip(request)
+        source_ip = client_ip.source_ip(request)
         # read_and_validate returns an EXIF-stripped, re-encoded JPEG — always image/jpeg now
         image_bytes = await uploads.read_and_validate(image_file, "image", source_ip=source_ip)
         image_mime = "image/jpeg"
@@ -182,8 +174,8 @@ async def create_intake(
         photo_s3_key=photo_s3_key,
         photo_analysis=photo_analysis,
         consent_version=consent_version,
-        ehr_fhir_id=ehr_fhir_id,
-        ehr_match_source=ehr_match_source,
+        ehr_fhir_id=match.get("id"),
+        ehr_match_source=match.get("source"),
     )
     # Cache the successful response so a network retry with the same key is idempotent
     if idempotency_key:

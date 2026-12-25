@@ -5,9 +5,10 @@ import secrets
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field, field_validator
 
-from lib.auth import audit, require_clinician
+from lib.auth import audit, require_clinician, require_manager
+from lib.limits import Body
 from services.workflows import actions, engine, ideas, phi, storage, triggers
 
 router = APIRouter()
@@ -15,7 +16,7 @@ router = APIRouter()
 _ADDRESSES = {"webhook_url", "url", "to"}  # where a step sends to, not what it says
 
 
-class Step(BaseModel):
+class Step(Body):
     type: str = Field(..., max_length=40)
     config: dict[str, str] = Field(default_factory=dict, max_length=10)
 
@@ -27,7 +28,7 @@ class Step(BaseModel):
         return config
 
 
-class WorkflowBody(BaseModel):
+class WorkflowBody(Body):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(..., max_length=120)
@@ -93,7 +94,7 @@ def list_workflows(hospital_id: str = Path(...), caller: dict = Depends(require_
 
 @router.post("/workflows")
 def create_workflow(
-    hospital_id: str = Path(...), body: WorkflowBody = ..., caller: dict = Depends(require_clinician),
+    hospital_id: str = Path(...), body: WorkflowBody = ..., caller: dict = Depends(require_manager),
 ) -> dict[str, Any]:
     record = {
         **_check(body), "workflow_id": f"wf-{secrets.token_urlsafe(10)}", "hospital_id": hospital_id,
@@ -107,25 +108,25 @@ def create_workflow(
 @router.put("/workflows/{workflow_id}")
 def update_workflow(
     hospital_id: str = Path(...), workflow_id: str = Path(...), body: WorkflowBody = ...,
-    caller: dict = Depends(require_clinician),
+    caller: dict = Depends(require_manager),
 ) -> dict[str, Any]:
     record = {**_mine(workflow_id, hospital_id), **_check(body)}
-    audit(caller, "workflows.update", patient_id=workflow_id)
+    audit(caller, "workflows.update", target_id=workflow_id)
     storage.put(record)
     return {"workflow": record}
 
 
 @router.delete("/workflows/{workflow_id}")
 def delete_workflow(
-    hospital_id: str = Path(...), workflow_id: str = Path(...), caller: dict = Depends(require_clinician),
+    hospital_id: str = Path(...), workflow_id: str = Path(...), caller: dict = Depends(require_manager),
 ) -> dict[str, Any]:
     _mine(workflow_id, hospital_id)
-    audit(caller, "workflows.delete", patient_id=workflow_id)
+    audit(caller, "workflows.delete", target_id=workflow_id)
     storage.delete(workflow_id)
     return {"success": True}
 
 
-class PreviewBody(BaseModel):
+class PreviewBody(Body):
     trigger: str = Field(..., max_length=40)
     steps: list[Step] = Field(..., max_length=engine.MAX_STEPS)
 

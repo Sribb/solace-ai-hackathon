@@ -481,17 +481,59 @@ def _enrich_patient(patient: dict[str, Any], conn: ehr_live.Connection | None = 
     if not patient_id:
         return {**_normalize_patient(patient, {}, {}, {}, {}), "missing": ["allergies", "medications", "conditions", "prior_visits"]}
 
+    results = _chart_lists(patient_id, conn, _LISTS)
+    record = _normalize_patient(
+        patient,
+        results.get("allergies", {}),
+        results.get("medications", {}),
+        results.get("conditions", {}),
+        results.get("prior_visits", {}),
+    )
+    record["missing"] = [name for name in _LISTS if name not in results]
+    # A long list comes in pages. Say when there is more than what we show.
+    record["partial"] = [name for name, found in results.items() if name != "prior_visits" and _has_more(found)]
+    return record
+
+
+def for_prescribing(chart: dict[str, Any], conn: ehr_live.Connection | None) -> dict[str, Any] | None:
+    """Allergies and medicines in the hospital record this chart is linked to, read right now and
+    never stored. None when there is no link. `unread` names a list we can't vouch for."""
+    if not str(chart.get("ehr_fhir_id") or "").strip():
+        return None
+    wanted = ("allergies", "medications")
+    patient_id = linked_id(chart, conn)
+    results: dict[str, dict] = {}
+    if patient_id and (conn or connected()):
+        try:
+            results = _chart_lists(patient_id, conn, wanted)
+        except ehr_live.RecordError:  # their sign-in ended. That can't stop someone prescribing.
+            results = {}
+    return {
+        "allergies": _allergies(results.get("allergies", {})), "medications": _medications(results.get("medications", {})),
+        "unread": [name for name in wanted if name not in results or _has_more(results[name])],
+    }
+
+
+_LISTS = ("allergies", "medications", "conditions", "prior_visits")
+
+
+def _has_more(found: dict[str, Any]) -> bool:
+    return any(link.get("relation") == "next" for link in found.get("link") or [])
+
+
+def _chart_lists(patient_id: str, conn: ehr_live.Connection | None, wanted: tuple[str, ...]) -> dict[str, dict]:
+    """The lists that loaded. One that failed is left out, so nobody mistakes it for an empty one."""
     fetches = {
         "allergies": ("AllergyIntolerance", {"patient": patient_id, "_count": "100"}),
-        "meds": ("MedicationRequest", {"patient": patient_id, "status": "active", "_count": "100"}),
+        "medications": ("MedicationRequest", {"patient": patient_id, "status": "active", "_count": "100"}),
         "conditions": ("Condition", {"patient": patient_id, "clinical-status": "active", "_count": "100"}),
-        "encounters": ("Encounter", {"patient": patient_id, "_count": "10", "_sort": "-date"}),
+        "prior_visits": ("Encounter", {"patient": patient_id, "_count": "10", "_sort": "-date"}),
     }
     results: dict[str, dict] = {}
     with ThreadPoolExecutor(max_workers=4) as pool:
         future_to_key = {
             pool.submit(ehr_live.chart_list, conn, kind, patient_id) if conn else pool.submit(_search, kind, params): key
-            for key, (kind, params) in fetches.items()
+            for key, (kind, params) in fetches.items() if key in wanted
         }
         for fut in as_completed(future_to_key):
             key = future_to_key[fut]
@@ -507,20 +549,7 @@ def _enrich_patient(patient: dict[str, Any], conn: ehr_live.Connection | None = 
                 found = None
             if found is not None:
                 results[key] = found
-
-    record = _normalize_patient(
-        patient,
-        results.get("allergies", {}),
-        results.get("meds", {}),
-        results.get("conditions", {}),
-        results.get("encounters", {}),
-    )
-    words = {"allergies": "allergies", "meds": "medications", "conditions": "conditions", "encounters": "prior_visits"}
-    record["missing"] = [words[key] for key in fetches if key not in results]
-    # A long list comes in pages. Say when there is more than what we show.
-    record["partial"] = [words[key] for key, found in results.items() if key != "encounters"
-                         and any(link.get("relation") == "next" for link in found.get("link") or [])]
-    return record
+    return results
 
 
 def _search(resource_type: str, params: dict[str, str]) -> dict[str, Any] | None:
@@ -531,14 +560,15 @@ def _search(resource_type: str, params: dict[str, str]) -> dict[str, Any] | None
         with _client() as c:
             resp = c.get(url, params=params, timeout=RESOURCE_TIMEOUT_S if resource_type != "Patient" else SEARCH_TIMEOUT_S)
             if resp.status_code != 200:
-                log.info("FHIR %s -> %d (%s)", resource_type, resp.status_code, resp.text[:160])
+                log.info("FHIR %s -> %d", resource_type, resp.status_code)
                 return None
             return resp.json()
     except httpx.TimeoutException:
         log.info("FHIR %s timed out", resource_type)
         return None
     except Exception as e:  # noqa: BLE001
-        log.info("FHIR %s error: %s", resource_type, e)
+        # Not the message: it quotes the address, and that holds a name and a birth date.
+        log.info("FHIR %s error: %s", resource_type, type(e).__name__)
         return None
 
 
@@ -682,9 +712,11 @@ def _allergies(bundle: dict) -> list[str]:
         if r.get("resourceType", "AllergyIntolerance") != "AllergyIntolerance" or _over(r):
             continue
         substance = (r.get("code") or {}).get("text") or _coding_display(r.get("code") or {})
-        if substance and substance.lower() not in {"none", "nka", "nkda"}:
-            out.append(substance)
-    return out or []
+        substance = re.sub(r" \((disorder|finding|substance|organism)\)$", "", substance)  # the code book's own label
+        if not re.match(r"(none|nka|nkda|no known|no allerg|not on file)\b", substance.lower()):
+            # One with no name still counts. Leaving it out would read as "no allergies".
+            out.append(substance or "One with no name")
+    return list(dict.fromkeys(out))
 
 
 def _medications(bundle: dict) -> list[str]:

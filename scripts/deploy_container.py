@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import subprocess
 import sys
 import time
@@ -78,6 +79,14 @@ def push_image(repo_uri: str) -> str:
     return immutable_uri
 
 
+def clinic_addresses() -> dict[str, str]:
+    """Where this Solace lives. Sign-in emails, hospital sign-in and browser access all need it."""
+    names = ("APP_BASE_URL", "SOLACE_API_BASE_URL")
+    if missing := [n for n in names if not os.environ.get(n, "").startswith("https://")]:
+        sys.exit(f"Set {' and '.join(missing)} to an https:// address, then run this again.")
+    return {n: os.environ[n].rstrip("/") for n in names}
+
+
 def recreate_function(image_uri: str) -> str:
     role_arn = iam.get_role(RoleName=ROLE_NAME)["Role"]["Arn"]
     # Delete the existing zip-mode function (can't change package type in place)
@@ -108,10 +117,10 @@ def recreate_function(image_uri: str) -> str:
             "DYNAMODB_TABLE_NOTES": "solace-notes",
             "S3_BUCKET_MEDIA": MEDIA_BUCKET,
             # No SOLACE_MODELS_BUCKET — models are baked into the image
-            "CLAUDE_PROVIDER": "direct",  # flip to "bedrock" after AWS BAA + model access
+            "CLAUDE_PROVIDER": "bedrock",  # the only AI route the AWS agreement covers (COMP-005)
             "DEMO_HOSPITAL_ID": "demo",
             "DEMO_HOSPITAL_NAME": "Solace Demo Hospital",
-            "ELEVENLABS_VOICE_ID": "21m00Tcm4TlvDq8ikWAM",
+            **clinic_addresses(),
         }
     }
     print(f"  [create] {FUNCTION} as container image on arm64")
@@ -227,6 +236,7 @@ def smoke() -> bool:
 
 
 def main() -> None:
+    clinic_addresses()  # before the slow build, so a missing address stops it early
     print(f"Account {ACCOUNT}  Region {REGION}\n")
 
     print("ECR repo:")

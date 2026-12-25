@@ -14,7 +14,7 @@ from typing import Any
 
 from db import storage
 from db.constants import STATUS_WAITING
-from lib import ai_log, consent
+from lib import ai_log, consent, content_guard
 from lib.fallbacks import ESI_LABELS, GENERIC_PATIENT_EXPLANATION
 from services import (
     bedside,
@@ -103,24 +103,30 @@ async def process(
     # 6. Fire the Claude calls in parallel — biggest latency win.
     # Stage A (text-only): prebrief, scribe, comfort, differential.
     # We run differential first because workup + disposition depend on its output.
+    # What the AI reads has no name in it. The chart keeps what the patient really said.
+    ai_text = content_guard.without_names(transcript_text, patient_name)
+    ai_answers = [
+        {k: content_guard.without_names(v, patient_name) if isinstance(v, str) else v for k, v in qa.items()}
+        if isinstance(qa, dict) else qa for qa in qa_list or []
+    ]
     prebrief_task = asyncio.to_thread(
         prebrief.generate,
-        transcript_text, photo_analysis, esi_level,
-        info_dict, qa_list,
+        ai_text, photo_analysis, esi_level,
+        info_dict, ai_answers,
     )
     scribe_task = asyncio.to_thread(
         scribe.generate_clinical_note,
-        transcript_text, info_dict, qa_list, photo_analysis,
+        ai_text, info_dict, ai_answers, photo_analysis,
     )
     comfort_task = asyncio.to_thread(
         comfort_protocol.generate,
-        transcript_text, photo_analysis, esi_level, language,
-        info_dict, qa_list,
+        ai_text, photo_analysis, esi_level, language,
+        info_dict, ai_answers,
     )
     differential_task = asyncio.to_thread(
         differential.generate,
-        transcript_text, esi_level,
-        info_dict, qa_list, photo_analysis, None,
+        ai_text, esi_level,
+        info_dict, ai_answers, photo_analysis, None,
     )
     clinician_prebrief, clinical_scribe_note, protocol, ddx_list = await asyncio.gather(
         prebrief_task, scribe_task, comfort_task, differential_task
@@ -132,13 +138,13 @@ async def process(
     # critical path (TTS is the slowest of the three).
     workup_task = asyncio.to_thread(
         workup.generate,
-        transcript_text, esi_level, ddx_list, info_dict, None,
+        ai_text, esi_level, ddx_list, info_dict, None,
     )
     disposition_task = asyncio.to_thread(
         disposition.generate,
-        transcript_text, esi_level, ddx_list, info_dict, None,
+        ai_text, esi_level, ddx_list, info_dict, None,
     )
-    audio_script = tts.compose_script(patient_explanation, protocol, patient_name=patient_name, language=language)
+    audio_script = tts.compose_script(patient_explanation, protocol, language=language)
     tts_task = asyncio.to_thread(tts.generate_and_upload, audio_script, language, patient_id)
     workup_orders, dispo, audio_url = await asyncio.gather(
         workup_task, disposition_task, tts_task

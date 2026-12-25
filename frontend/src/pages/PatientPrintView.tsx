@@ -6,7 +6,7 @@ import { rankedCauses } from "../lib/chart-context";
 import { errorText } from "../lib/errors";
 import { plain } from "../lib/format";
 import { LANGUAGES } from "../lib/i18n";
-import { loadSession } from "../lib/session";
+import { isIdleExpired, loadSession, SESSION_EVENT } from "../lib/session";
 import type { MedicalInfo, PatientDetail } from "../types";
 
 const PRINT_CSS = `
@@ -33,12 +33,29 @@ export default function PatientPrintView() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!loadSession()) {
+    if (!loadSession() || isIdleExpired()) {
       setError("Sign in on the clinician page first, then open this again.");
       return;
     }
     getPatientDetail(hospitalId, patientId).then(setChart, (e) => setError(errorText(e, "We couldn't open that chart.")));
   }, [hospitalId, patientId]);
+
+  // This tab sits outside the clinician frame, so it watches the session itself.
+  useEffect(() => {
+    const check = () => {
+      if (loadSession() && !isIdleExpired()) return;
+      setChart(null);
+      setError("You were signed out, so this chart was closed.");
+    };
+    const timer = window.setInterval(check, 30_000);
+    window.addEventListener(SESSION_EVENT, check);
+    window.addEventListener("storage", check);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener(SESSION_EVENT, check);
+      window.removeEventListener("storage", check);
+    };
+  }, []);
 
   // Let the page settle for a moment, then open the print window.
   useEffect(() => {

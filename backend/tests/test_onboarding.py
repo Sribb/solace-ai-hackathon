@@ -4,6 +4,7 @@ and the request-to-join flow. Local mode, no AWS.
 from __future__ import annotations
 
 import os
+import time
 import uuid
 from urllib.parse import parse_qs, urlparse
 
@@ -137,3 +138,50 @@ def test_reset_demo_blocked_for_real_workspace(client):
     slug, headers = _provision_and_signin(client)
     r = client.post(f"/api/{slug}/admin/reset-demo", headers=headers)
     assert r.status_code == 403
+
+
+def _join(client, slug, headers, email="ana@riverside.org"):
+    """Invite someone, sign them in, and return (their id, their session)."""
+    token = _token(client.post(f"/api/{slug}/invites", json={"email": email}, headers=headers).json()["dev_link"])
+    v = client.post(f"/api/{slug}/auth/magic/verify", json={"token": token}).json()
+    return v["clinician_id"], {"Authorization": f"Bearer {v['token']}"}
+
+
+def test_someone_who_leaves_is_signed_out_and_every_way_back_in_is_shut(client):
+    slug, admin = _provision_and_signin(client)
+    ana, session = _join(client, slug, admin)
+    old_invite = _token(client.post(f"/api/{slug}/invites", json={"email": "Ana@Riverside.org"}, headers=admin).json()["dev_link"])
+    old_link = accounts.issue_magic_token(hospital_id=slug, email="ana@riverside.org")
+
+    assert client.delete(f"/api/{slug}/care-team/{ana}", headers=admin).json() == {"removed": True}
+
+    assert client.get(f"/api/{slug}/auth/whoami", headers=session).status_code == 401
+    for token in (old_invite, old_link):
+        assert client.post(f"/api/{slug}/auth/magic/verify", json={"token": token}).status_code == 401
+    asked = client.post(f"/api/{slug}/auth/magic/request", json={"email": "ana@riverside.org"})
+    assert asked.status_code == 200 and "dev_link" not in asked.json()
+    team = client.get(f"/api/{slug}/care-team", headers=admin).json()["members"]
+    assert ana not in [m["clinician_id"] for m in team]
+
+
+def test_someone_who_left_can_be_invited_back(client):
+    slug, admin = _provision_and_signin(client)
+    ana, _ = _join(client, slug, admin)
+    client.delete(f"/api/{slug}/care-team/{ana}", headers=admin)
+    time.sleep(0.002)  # the new invite has to be later than the removal
+    again, session = _join(client, slug, admin)
+    assert again != ana
+    assert client.get(f"/api/{slug}/auth/whoami", headers=session).status_code == 200
+
+
+def test_only_an_admin_of_the_same_team_can_remove_someone_and_never_themselves(client):
+    slug, admin = _provision_and_signin(client)
+    other, other_admin = _provision_and_signin(client, name="Lakeside", admin="chief@lakeside.org")
+    ana, ana_session = _join(client, slug, admin)
+    me = client.get(f"/api/{slug}/auth/whoami", headers=admin).json()["clinician_id"]
+
+    assert client.delete(f"/api/{slug}/care-team/{me}", headers=ana_session).status_code == 403
+    assert client.delete(f"/api/{slug}/care-team/{ana}", headers=other_admin).status_code == 403
+    assert client.delete(f"/api/{other}/care-team/{ana}", headers=other_admin).status_code == 404
+    assert client.delete(f"/api/{slug}/care-team/{me}", headers=admin).status_code == 409
+    assert client.get(f"/api/{slug}/auth/whoami", headers=ana_session).status_code == 200

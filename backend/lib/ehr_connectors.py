@@ -39,8 +39,9 @@ class Connector:
     why_not: str = "It lets outside apps look, but not add."
     save_tip: str = ""
     # --- Signing in
-    spelling: str = ""  # "v1" or "v2", when its server doesn't list permissions to copy
+    spelling: str = ""  # "v1" when Solace is registered there with the older permission names
     renew: str = ""  # the permission its guide says keeps a clinician signed in
+    no_profile: bool = False  # its guide leaves "profile" out, and it refuses anything it leaves out
     also: tuple[str, ...] = ()  # asked for when signing in from Solace
     also_in_chart: tuple[str, ...] = ()  # asked for when opened from inside a chart
     secret_in: str = ""  # "header" or "body", when its server doesn't say
@@ -64,6 +65,7 @@ CONNECTORS: dict[str, Connector] = {
     ),
     "oracle": Connector(
         login="your Oracle Health login, the one you use for PowerChart or FirstNet",
+        spelling="v1",
         # It refuses a first name without a last name. We always send both or neither.
         counts=frozenset({"Patient", "MedicationRequest", "Encounter"}),
         saves=(NOTE, DIAGNOSIS),
@@ -74,6 +76,7 @@ CONNECTORS: dict[str, Connector] = {
         person_by="last", find_tip="MEDITECH searches by last name and date of birth. A first name narrows the results.",
         narrows=(_MEDS, _CONDITIONS),
         why_not="MEDITECH lets outside apps look, but not add.",
+        spelling="v1",
     ),
     "trubridge": Connector(
         login="your TruBridge login",
@@ -84,12 +87,13 @@ CONNECTORS: dict[str, Connector] = {
     "altera": Connector(
         login="your Sunrise or Paragon login",
         why_not="Altera's connection for outside apps is read-only. Adding notes needs its separate Unity link.",
-        renew="offline_access",
+        spelling="v1", renew="offline_access",
     ),
     "medhost": Connector(
         login="your MEDHOST login",
         by_subject=frozenset({"MedicationRequest", "Condition", "Encounter"}),
         why_not="MEDHOST lets outside apps look, but not add.",
+        spelling="v1",
     ),
     # --- Clinics --------------------------------------------------------------------
     "athena": Connector(
@@ -104,6 +108,7 @@ CONNECTORS: dict[str, Connector] = {
         login="your eClinicalWorks login",
         narrows=(_MEDS,),
         why_not="eClinicalWorks only takes notes from outside apps under a separate contract.",
+        spelling="v1",
     ),
     "nextgen": Connector(
         login="your NextGen Office login",
@@ -128,7 +133,7 @@ CONNECTORS: dict[str, Connector] = {
         login="your Greenway login",
         by_subject=frozenset({"MedicationRequest", "Condition", "Encounter"}),
         why_not="Greenway lets outside apps look, but not add.",
-        spelling="v1", renew="online_access",
+        spelling="v1", renew="online_access", no_profile=True,
     ),
     "modmed": Connector(
         login="your ModMed EMA login",

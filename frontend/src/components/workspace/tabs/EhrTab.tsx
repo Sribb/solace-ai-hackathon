@@ -9,7 +9,7 @@ import { useRequest } from "../../../hooks/useRequest";
 import { usePatientWorkspace } from "../PatientWorkspaceContext";
 import { ConnectionCard } from "../../ehr/ConnectionCard";
 import { Doubt } from "../../ehr/FindPerson";
-import { RecordFacts } from "../../ehr/RecordFacts";
+import { AskAboutAllergies, RecordFacts } from "../../ehr/RecordFacts";
 import { SaveToRecord } from "../../ehr/SaveToRecord";
 import { ActionButton, ErrorNote, Panel } from "../../ui/kit";
 import { TextField } from "../../ui/forms";
@@ -77,6 +77,7 @@ export default function EhrTab() {
           )}
           {found.busy && <p className="text-[15px] text-text-muted">Looking for a match</p>}
           {found.error && <ErrorNote>{found.error}</ErrorNote>}
+          {!found.busy && <AskAboutAllergies gaps={found.data?.allergies_to_ask_about} />}
           {!found.busy && record && <RecordFacts record={record} />}
           {!found.busy && doubt && <Doubt>{doubt}</Doubt>}
           {!found.busy && record?.fhir_id && !ehrLinked && online && (

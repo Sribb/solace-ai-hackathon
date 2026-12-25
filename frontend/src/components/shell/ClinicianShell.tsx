@@ -72,13 +72,19 @@ export default function ClinicianShell() {
   const inbox = useInboxCount(hospitalId, signedIn);
   useEffect(() => {
     if (!signedIn) return;
-    const onActivity = () => bumpActivity();
-    ACTIVITY_EVENTS.forEach((evt) => window.addEventListener(evt, onActivity, { passive: true }));
-    bumpActivity();
-    const timer = window.setInterval(() => {
+    const check = () => {
       if (isIdleExpired()) signOut("You were signed out after 15 minutes away.");
       else if (!loadSession()) clearSession("Your session ended. Sign in again to carry on.");
-    }, 60_000);
+      else return true;
+      return false;
+    };
+    // Before counting this visit as activity, or reopening a tab would undo the timeout.
+    if (!check()) return;
+    // A laptop that slept wakes with its timers behind, so the first touch checks too.
+    const onActivity = () => check() && bumpActivity();
+    ACTIVITY_EVENTS.forEach((evt) => window.addEventListener(evt, onActivity, { passive: true }));
+    bumpActivity();
+    const timer = window.setInterval(check, 60_000);
     return () => {
       clearInterval(timer);
       ACTIVITY_EVENTS.forEach((evt) => window.removeEventListener(evt, onActivity));

@@ -12,13 +12,14 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from db import storage
 from lib import tenancy
 from lib.acuity import current_esi
-from lib.auth import audit, require_clinician
-from services import prescription
+from lib.auth import audit, require_clinician, require_prescriber
+from lib.limits import Body
+from services import ehr_live, fhir_patient_search, prescription
 
 router = APIRouter()
 
@@ -27,7 +28,7 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-class PrescriptionBody(BaseModel):
+class PrescriptionBody(Body):
     model_config = ConfigDict(extra="forbid")
 
     drug: str = Field(..., max_length=200)
@@ -48,7 +49,7 @@ def create_prescription(
     hospital_id: str = Path(...),
     patient_id: str = Path(...),
     body: PrescriptionBody | None = None,
-    caller: dict = Depends(require_clinician),
+    caller: dict = Depends(require_prescriber),
 ) -> dict:
     audit(caller, "prescriptions.create", patient_id=patient_id)
     if body is None or not body.drug.strip():
@@ -57,7 +58,8 @@ def create_prescription(
 
     # Allergies and interactions are checked here, so no screen can skip them.
     active = [str(p.get("drug") or "") for p in storage.list_prescriptions(patient_id)]
-    warnings = prescription.warnings_for(body.drug, patient, active)
+    hospital = fhir_patient_search.for_prescribing(patient, ehr_live.for_caller(caller))
+    warnings = prescription.warnings_for(body.drug, patient, active, hospital)
     if warnings and not body.warnings_read:
         raise HTTPException(status_code=409, detail={
             "code": "drug_warnings", "message": "Read these warnings before you prescribe it.", "warnings": warnings,
@@ -87,7 +89,7 @@ def list_prescriptions(
     caller: dict = Depends(require_clinician),
 ) -> dict:
     audit(caller, "prescriptions.list", patient_id=patient_id)
-    patient = tenancy.require_patient(patient_id, hospital_id)
+    tenancy.require_patient(patient_id, hospital_id)
     return {"prescriptions": storage.list_prescriptions(patient_id)}
 
 

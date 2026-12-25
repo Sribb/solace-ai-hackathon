@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Path
 
 from db import storage
-from lib.auth import audit, require_clinician
+from lib.auth import audit, require_manager
 from services import demo_patients
 
 log = logging.getLogger(__name__)
@@ -94,7 +94,7 @@ def _clear_canonical_fields(patient_id: str) -> None:
 @router.post("/admin/demo-samples")
 def refill_demo(
     hospital_id: str = Path(...),
-    caller: dict = Depends(require_clinician),
+    caller: dict = Depends(require_manager),
 ) -> dict[str, int]:
     """Put the made-up patients back on the public demo's board.
 
@@ -112,7 +112,7 @@ def refill_demo(
 @router.post("/admin/reset-demo")
 def reset_demo(
     hospital_id: str = Path(...),
-    caller: dict = Depends(require_clinician),
+    caller: dict = Depends(require_manager),
 ) -> dict[str, Any]:
     # Demo-only: this wipes/reseeds the canonical demo patients. A real
     # provisioned workspace must never be reset to demo seed data.
@@ -158,7 +158,7 @@ def reset_demo(
 @router.get("/admin/cost-stats")
 def cost_stats(
     hospital_id: str = Path(...),
-    caller: dict = Depends(require_clinician),
+    caller: dict = Depends(require_manager),
 ) -> dict[str, Any]:
     """Per-encounter AI spend dashboard. Aggregated from `ai_cost_usd` on each
     patient row + breakdown across the seven Claude services + Whisper + TTS."""

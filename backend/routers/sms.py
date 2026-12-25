@@ -12,12 +12,13 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from db import storage
-from lib import audit as _audit, tenancy
+from lib import audit as _audit, client_ip, tenancy
 from lib import blocklist, quota
 from lib.auth import audit, require_clinician
+from lib.limits import Body
 from services import sms
 
 log = logging.getLogger(__name__)
@@ -39,7 +40,7 @@ def _sanitized_sms_result(result: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-class DischargeBody(BaseModel):
+class DischargeBody(Body):
     model_config = ConfigDict(extra="forbid")
 
     patient_id: str = Field(..., max_length=64)
@@ -95,7 +96,7 @@ def send_discharge(
     return _sanitized_sms_result(result)
 
 
-class CareInstructionsBody(BaseModel):
+class CareInstructionsBody(Body):
     model_config = ConfigDict(extra="forbid")
 
     patient_id: str = Field(..., max_length=64)
@@ -189,13 +190,7 @@ def _when_to_return_from_patient(p: dict) -> str:
 
 
 def _identity(request: Request | None) -> tuple[str | None, str | None, str]:
-    source_ip = user_agent = None
-    if request is not None:
-        source_ip = request.headers.get(
-            "x-forwarded-for", request.client.host if request.client else None
-        )
-        user_agent = request.headers.get("user-agent")
-    return source_ip, user_agent, quota.identity_of(source_ip, user_agent)
+    return client_ip.caller(request)
 
 
 def _digits(phone: str) -> str:

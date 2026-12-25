@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getRuntimeConfig } from "../lib/runtime-config";
 
 export type UseAudioRecorder = {
   isRecording: boolean;
   audioBlob: Blob | null;
   elapsed: number;
   permissionDenied: boolean;
-  // Web Speech API live transcript. Populated in real-time on browsers that
-  // support window.SpeechRecognition (iOS Safari 14.1+, Chrome, Edge). When
-  // non-empty, callers can skip the server /transcribe round-trip entirely.
+  // Words as they are spoken. Only in the public demo, see mayUseBrowserSpeech.
+  // When it is empty, callers send the recording to our server instead.
   liveTranscript: string;
   webSpeechSupported: boolean;
   start: (langHint?: string) => Promise<void>;
@@ -57,8 +57,15 @@ type SpeechRec = {
   lang: string;
 };
 
+/**
+ * The browser's speech tool sends the microphone to the browser's maker. In Chrome that is
+ * Google, and no health-data agreement covers it. So it runs only where every patient is made
+ * up: the public demo and a developer's laptop. A clinic's recordings go to our server.
+ */
+export const mayUseBrowserSpeech = () => getRuntimeConfig().publicDemo || import.meta.env.DEV;
+
 function getSpeechCtor(): (new () => SpeechRec) | null {
-  if (typeof window === "undefined") return null;
+  if (typeof window === "undefined" || !mayUseBrowserSpeech()) return null;
   const w = window as unknown as Record<string, (new () => SpeechRec) | undefined>;
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }

@@ -51,13 +51,14 @@ def scopes(cfg: smart_auth.SmartConfiguration, how: Connector = ehr_connectors.C
 
     A server refuses the whole sign-in when asked for a permission it doesn't know, so these
     come from its own list. One that lists no clinician permissions (Epic takes them from the
-    app's registration) is asked in the newest spelling it says it understands. One request
-    never mixes spellings: Veradigm and Altera turn away an app that does.
+    app's registration) is asked in the newest spelling it says it understands. One that takes
+    both is asked in the one Solace is registered with. One request never mixes spellings:
+    Veradigm and Altera turn away an app that does.
     """
     listed = set(cfg.scopes_supported)
     named = [t for t in listed if t.startswith("user/")]
     newer = "permission-v2" in cfg.capabilities
-    context = ("openid", "fhirUser", "profile", *(("launch", *how.also_in_chart) if from_chart else how.also))
+    context = ("openid", "fhirUser", *(() if how.no_profile else ("profile",)), *(("launch", *how.also_in_chart) if from_chart else how.also))
     out = [s for s in context if not listed or s in listed or s == "launch"]
     # Some tokens last ten minutes, so ask to renew while the clinician is here. Either kind
     # of renewal ends with the Solace session.
@@ -71,8 +72,11 @@ def scopes(cfg: smart_auth.SmartConfiguration, how: Connector = ehr_connectors.C
     known = {name: sum(set(spell(*w)) <= listed for w in wanted) for name, spell in _SPELLINGS.items()}
     best = max(known, key=known.__getitem__)
     wide = [w for w in map(smart_auth.parse_scope, named) if w and w.resource == "*"]
-    if not known[best]:
-        best = "v2" if newer else "v1"
+    if how.spelling and all(set(_SPELLINGS[how.spelling](kind, "rs")) <= listed for kind in READS):
+        best = how.spelling
+    elif not known[best]:  # it lists only "everything" permissions, so copy how those are spelled
+        older = wide and all(t.endswith((".read", ".write", ".*")) for t in named if t.startswith("user/*."))
+        best = "v1" if older or not newer else "v2"
     for kind, need in wanted:
         tokens = _SPELLINGS[best](kind, need)
         # An "everything" permission on its list: ask for just this part of it.

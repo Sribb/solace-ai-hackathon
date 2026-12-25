@@ -9,10 +9,11 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, Path
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from lib import tenancy
 from lib.auth import audit, require_clinician
+from lib.limits import Body
 from services import ehr_copilot, ehr_live
 
 log = logging.getLogger(__name__)
@@ -20,12 +21,12 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 
-class AskBody(BaseModel):
+class AskBody(Body):
     patient_id: str
     question: str = Field(..., min_length=2, max_length=1000)
 
 
-class PatientBody(BaseModel):
+class PatientBody(Body):
     patient_id: str
 
 

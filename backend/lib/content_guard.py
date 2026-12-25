@@ -46,9 +46,11 @@ _REJECT_PATTERNS = [
 
 # LOW-confidence — strip but don't reject
 _SANITIZE_PATTERNS = [
-    (r"```[\s\S]*?```", "code-block"),
-    (r"<\|[^|]*\|>", "generic-control-token"),
-    (r"\{\{[\s\S]*?\}\}", "template-interpolation"),
+    # Bounded on purpose. Open-ended versions of these took time that grew with the
+    # square of the text, so one long message could tie up the server.
+    (r"```[^`]{0,5000}```", "code-block"),
+    (r"<\|[^|]{0,200}\|>", "generic-control-token"),
+    (r"\{\{[^{}]{0,500}\}\}", "template-interpolation"),
 ]
 
 # PHI signatures — always redact before third-party LLM calls.
@@ -219,7 +221,7 @@ def scan(
         if rx.search(text):
             findings.append(f"reject:{tag}")
     if findings:
-        extra = {"label": label, "findings": findings, "snippet": text[:200]}
+        extra = {"label": label, "findings": findings, "snippet": redact_pii(text[:200])[0]}
         if identity:
             extra["identity"] = identity
         _audit.record(

@@ -89,3 +89,24 @@ def test_host_comparison_is_case_insensitive():
     """DNS is case-insensitive, so an uppercase host is the same origin and
     rejecting it would be a bug that looks like a security feature."""
     assert valid("https://SolaceAIDemo.vercel.app/cb") is True
+
+
+def test_a_real_clinic_trusts_its_own_address_and_no_old_demo_site(monkeypatch):
+    from lib import site_links
+    from lib.config import settings
+
+    monkeypatch.delenv("SOLACE_CORS_ORIGINS", raising=False)
+    monkeypatch.setattr(settings, "solace_mode", "aws")
+    monkeypatch.setattr(settings, "app_base_url", "https://clinic.example/")
+    assert site_links.trusted_sites() == ["https://clinic.example"]
+    assert valid("https://clinic.example/ehr/callback")
+    assert not valid("https://solace-ai-demo.vercel.app/ehr/callback")
+    assert not valid("http://localhost:5173/ehr/callback")
+
+
+def test_the_public_demo_does_not_send_a_sign_in_to_someones_laptop(monkeypatch):
+    from lib.config import settings
+
+    monkeypatch.setattr(settings, "solace_mode", "hosted")
+    assert valid("https://solace-ai-demo.vercel.app/ehr/callback")
+    assert not valid("http://localhost:5173/ehr/callback")

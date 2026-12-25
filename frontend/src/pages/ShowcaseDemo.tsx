@@ -7,7 +7,7 @@ import {
   RefreshCw,
   Smartphone,
 } from "lucide-react";
-import { loginClinician } from "../lib/api";
+import { loginClinician, needsSecondStep } from "../lib/api";
 import { saveSession } from "../lib/session";
 import { ResetDemoButton } from "../components/ui/ResetDemoButton";
 import { Logo } from "../components/ui/Logo";
@@ -50,7 +50,7 @@ export default function ShowcaseDemo() {
     let cancelled = false;
     loginClinician(DEMO_HOSPITAL, DEMO_CLINICIAN.name, DEMO_CLINICIAN.pin)
       .then((resp) => {
-        if (!cancelled) saveSession(resp);
+        if (!cancelled && !needsSecondStep(resp)) saveSession(resp);
       })
       .catch(() => {
         /* fall back to the dashboard's own sign-in screen */

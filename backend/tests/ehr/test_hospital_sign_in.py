@@ -275,7 +275,7 @@ def note(fhir_id="p1"):
 
 def test_find_link_and_save(signed_in, hospital):
     c = signed_in
-    assert c.get("/api/demo/ehr/people", params={"family": "Diaz"}).json()["people"][0]["fhir_id"] == "p1"
+    assert c.post("/api/demo/ehr/people", json={"family": "Diaz"}).json()["people"][0]["fhir_id"] == "p1"
     found = c.get("/api/demo/ehr/lookup-by-patient/chart-1").json()
     assert found["match_method"] == "fhir_demographics"
     assert found["record"]["allergies"] == ["Penicillin"], "an allergy entered by mistake must not show"
@@ -332,14 +332,14 @@ def test_a_short_sign_in_renews_itself(client, hospital):
     hospital.lasts, hospital.refresh = 30, "refresh-first"
     token = sign_in(client).json()["session"]["token"]
     head = {"Authorization": f"Bearer {token}"}
-    assert client.get("/api/demo/ehr/people", params={"family": "Diaz"}, headers=head).status_code == 200
+    assert client.post("/api/demo/ehr/people", json={"family": "Diaz"}, headers=head).status_code == 200
     hospital.lasts, hospital.alive = 3600, False
-    assert client.get("/api/demo/ehr/people", params={"family": "Diaz"}, headers=head).status_code == 200
+    assert client.post("/api/demo/ehr/people", json={"family": "Diaz"}, headers=head).status_code == 200
 
 
 def test_a_sign_in_that_ended_asks_them_to_connect_again(signed_in, hospital):
     hospital.alive = False
-    r = signed_in.get("/api/demo/ehr/people", params={"family": "Diaz"})
+    r = signed_in.post("/api/demo/ehr/people", json={"family": "Diaz"})
     assert r.status_code == 409 and "Connect again" in r.json()["detail"], "401 would sign them out of Solace"
 
 
@@ -347,7 +347,7 @@ def test_disconnecting_hands_the_token_back(signed_in, hospital):
     assert signed_in.delete("/api/demo/ehr/connection").json() == {"connected": False}
     assert hospital.seen[-1].url.path == "/revoke"
     assert signed_in.get("/api/demo/ehr/connection").json() == {"connected": False}
-    assert signed_in.get("/api/demo/ehr/people", params={"family": "Diaz"}).status_code == 409
+    assert signed_in.post("/api/demo/ehr/people", json={"family": "Diaz"}).status_code == 409
 
 
 def test_connecting_does_not_make_a_session_last_longer(client, mercy):

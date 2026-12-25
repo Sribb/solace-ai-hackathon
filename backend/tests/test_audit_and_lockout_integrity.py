@@ -54,6 +54,7 @@ def broken_backends(monkeypatch):
 
     monkeypatch.setattr(audit, "_table", boom)
     monkeypatch.setattr(audit, "_archive_to_s3", boom)
+    monkeypatch.setattr(audit.settings, "solace_mode", "aws")
     audit.reset_failure_count()
     return audit
 

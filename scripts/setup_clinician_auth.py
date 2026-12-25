@@ -1,6 +1,7 @@
 """Section 1 infra: DDB tables + Secrets Manager + seed 3 demo clinicians.
 
-Run once. Idempotent — safe to re-run. Prints the demo PINs ONCE at the end.
+Safe to run again: keys that already exist are kept. The three demo sign-ins have PINs
+anyone can read in this file, so they are only made with --demo. Never use that for a clinic.
 """
 from __future__ import annotations
 
@@ -115,6 +116,18 @@ def bcrypt_hash(plain: str) -> str:
     return bcrypt.hashpw(plain.encode(), bcrypt.gensalt(rounds=10)).decode()
 
 
+def keys_to_store(existing: dict, demo_pins: dict) -> dict:
+    """The keys to save. One already there is never replaced: a new one would sign everyone
+    out, make stored hospital tokens unreadable and leave old log entries impossible to check."""
+    kept = dict(existing)
+    for name in ("JWT_SIGNING_KEY", "SECRET_BOX_KEY", "AUDIT_SEAL_KEY"):
+        kept[name] = kept.get(name) or pysecrets.token_urlsafe(48)
+    kept.setdefault("JWT_ALGORITHM", "HS256")
+    if demo_pins:
+        kept["DEMO_CLINICIANS"] = demo_pins
+    return kept
+
+
 def main() -> None:
     global CMK_ARN
     print(f"Account {ACCOUNT}  Region {REGION}\n")
@@ -221,21 +234,22 @@ def main() -> None:
     enable_ttl("solace-oauth-states", "ttl")
     print()
 
-    print("JWT signing key in Secrets Manager:")
+    print("Keys in Secrets Manager:")
     # Fixed, known demo PINs — the demo must work every time without a PIN
     # handoff. Real (non-demo) clinicians still get random PINs via generate_pin().
+    with_demo = "--demo" in sys.argv
     clinicians_plan = [
         {"name": "Dr. Chen", "role": "chief", "pin": "224466"},
         {"name": "Dr. Patel", "role": "attending", "pin": "113355"},
         {"name": "Dr. Kim", "role": "resident", "pin": "667788"},
-    ]
-    jwt_key = pysecrets.token_urlsafe(48)
-    payload = {
-        "JWT_SIGNING_KEY": jwt_key,
-        "JWT_ALGORITHM": "HS256",
-        "DEMO_CLINICIANS": {c["name"]: c["pin"] for c in clinicians_plan},
-    }
-    body = json.dumps(payload)
+    ] if with_demo else []
+    try:
+        payload = json.loads(sm.get_secret_value(SecretId=SECRET_NAME)["SecretString"])
+    except ClientError as e:
+        if e.response["Error"]["Code"] != "ResourceNotFoundException":
+            raise
+        payload = {}
+    body = json.dumps(keys_to_store(payload, {c["name"]: c["pin"] for c in clinicians_plan}))
     try:
         sm.describe_secret(SecretId=SECRET_NAME)
         sm.update_secret(SecretId=SECRET_NAME, SecretString=body, KmsKeyId=CMK_ARN)
@@ -252,6 +266,10 @@ def main() -> None:
         )
         print(f"  [create] {SECRET_NAME}")
     print()
+
+    if not with_demo:
+        print("Done. No demo sign-ins were made.")
+        return
 
     print("Seeding demo clinicians:")
     dynamo = boto3.resource("dynamodb", region_name=REGION)

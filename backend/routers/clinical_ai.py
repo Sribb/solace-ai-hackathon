@@ -9,16 +9,16 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-import base64
 import logging
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
-from lib import provenance, tenancy
+from lib import client_ip, provenance, tenancy
 from services import encounter_ledger
 from lib.auth import audit, require_clinician
+from lib.limits import Body
 from services import (
     ambient_scribe,
     cds_calculators,
@@ -44,7 +44,7 @@ router = APIRouter()
 
 
 # ---- Ambient scribe ---------------------------------------------------------------
-class ScribeFromTranscriptBody(BaseModel):
+class ScribeFromTranscriptBody(Body):
     transcript: str = Field(..., min_length=10)
     refine: bool = True
 
@@ -63,33 +63,8 @@ def scribe_from_transcript(
     return {"structured": structured, "soap_text": soap}
 
 
-class HealthScribeStartBody(BaseModel):
-    audio_s3_uri: str
-    output_s3_bucket: str
-
-
-@router.post("/scribe/healthscribe/start")
-def scribe_healthscribe_start(
-    hospital_id: str = Path(...),
-    body: HealthScribeStartBody = ...,
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "scribe.healthscribe.start")
-    return ambient_scribe.start_healthscribe_job(body.audio_s3_uri, f"s3://{body.output_s3_bucket}/")
-
-
-@router.get("/scribe/healthscribe/poll/{job_name}")
-def scribe_healthscribe_poll(
-    hospital_id: str = Path(...),
-    job_name: str = Path(...),
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "scribe.healthscribe.poll", patient_id=job_name)
-    return ambient_scribe.poll_healthscribe_job(job_name)
-
-
 # ---- Ddx v2 -----------------------------------------------------------------------
-class DdxV2Body(BaseModel):
+class DdxV2Body(Body):
     transcript: str = Field(..., min_length=10)
     chief_complaint: str = ""
     specialty: str = "ed"
@@ -119,7 +94,7 @@ def cds_list(hospital_id: str = Path(...), caller: dict = Depends(require_clinic
     return {"calculators": cds_calculators.list_calculators()}
 
 
-class CalcBody(BaseModel):
+class CalcBody(Body):
     key: str
     inputs: dict[str, Any]
 
@@ -134,7 +109,7 @@ def cds_calc(
     return cds_calculators.calculate(body.key, body.inputs)
 
 
-class CalcAutoBody(BaseModel):
+class CalcAutoBody(Body):
     transcript: str
     chief_complaint: str = ""
     calc_keys: list[str] | None = None
@@ -156,7 +131,7 @@ def screeners_list(hospital_id: str = Path(...), caller: dict = Depends(require_
     return {"screeners": screeners.list_screeners()}
 
 
-class ScreenBody(BaseModel):
+class ScreenBody(Body):
     key: str
     items: list[int] | None = None
     answers: dict[str, Any] | None = None
@@ -180,7 +155,7 @@ def screen_score(
     return screeners.score(body.key, payload)
 
 
-class ScreenAutoBody(BaseModel):
+class ScreenAutoBody(Body):
     transcript: str
     keys: list[str]
 
@@ -196,7 +171,7 @@ def screen_auto(
 
 
 # ---- E&M + ICD-10 + CPT -----------------------------------------------------------
-class CodingBody(BaseModel):
+class CodingBody(Body):
     note_text: str
     established_patient: bool = True
 
@@ -211,7 +186,7 @@ def coding_suggest(
     return em_coding.suggest(body.note_text, established_patient=body.established_patient)
 
 
-class VisitLevelBody(BaseModel):
+class VisitLevelBody(Body):
     setting: Literal["outpatient", "hospital", "emergency"]
     patient_type: Literal["new", "established", "initial", "subsequent", "discharge", "emergency"]
     problems: Literal["minimal", "low", "moderate", "high"] = "minimal"
@@ -239,7 +214,7 @@ def letters_list(hospital_id: str = Path(...), caller: dict = Depends(require_cl
     return {"templates": letters.list_templates()}
 
 
-class LetterFillBody(BaseModel):
+class LetterFillBody(Body):
     template_key: str
     chart_context: dict[str, Any] = {}
 
@@ -256,7 +231,7 @@ def letters_autofill(
     return {"slots": slots, "rendered": text}
 
 
-class LetterRenderBody(BaseModel):
+class LetterRenderBody(Body):
     template_key: str
     slots: dict[str, str]
 
@@ -283,7 +258,7 @@ def letters_pdf(
 
 
 # ---- Refill triage ---------------------------------------------------------------
-class RefillBody(BaseModel):
+class RefillBody(Body):
     medication: str = Field(..., min_length=1, max_length=200)
     last_visit_iso: str | None = Field(None, max_length=40)
     relevant_lab_iso: str | None = Field(None, max_length=40)
@@ -310,30 +285,30 @@ def refills_triage(
 
 
 # ---- Prior authorization --------------------------------------------------------
-class PaPatient(BaseModel):
+class PaPatient(Body):
     name: str = Field("", max_length=200)
     dob: str = Field("", max_length=10)
     sex: str = Field("", max_length=30)
     member_id: str = Field("", max_length=60)
 
 
-class PaPayer(BaseModel):
+class PaPayer(Body):
     name: str = Field("", max_length=200)
     plan: str = Field("", max_length=200)
 
 
-class PaProvider(BaseModel):
+class PaProvider(Body):
     name: str = Field("", max_length=200)
     npi: str = Field("", max_length=20)
 
 
-class PaTried(BaseModel):
+class PaTried(Body):
     name: str = Field("", max_length=200)
     dates: str = Field("", max_length=100)
     outcome: str = Field("", max_length=300)
 
 
-class PaBody(BaseModel):
+class PaBody(Body):
     note_text: str = Field("", max_length=20_000)
     diagnosis: str = Field("", max_length=300)
     icd10: str = Field("", max_length=12)
@@ -363,7 +338,7 @@ def pa_packet(
     }
 
 
-class PaAppealBody(BaseModel):
+class PaAppealBody(Body):
     packet: dict[str, Any]
     denial_reason: str = Field(..., min_length=1, max_length=4000)
     denial_date: str | None = Field(None, max_length=10)
@@ -388,12 +363,12 @@ def pa_appeal(
 
 
 # ---- Any text the clinician checked, as a PDF -----------------------------------
-class PdfSection(BaseModel):
+class PdfSection(Body):
     heading: str = Field("", max_length=200)
     body: str = Field("", max_length=30_000)
 
 
-class PdfBody(BaseModel):
+class PdfBody(Body):
     sections: list[PdfSection] = Field(..., min_length=1, max_length=20)
 
 
@@ -409,7 +384,7 @@ def documents_pdf(
 
 
 # ---- Drug interaction check (encounter-gated) -----------------------------------
-class DrugCheckBody(BaseModel):
+class DrugCheckBody(Body):
     meds: list[str]
     allergies: list[str] = []
     egfr: float | None = None
@@ -450,7 +425,7 @@ def specialty_get(
 
 
 # ---- AI override audit ----------------------------------------------------------
-class OverrideBody(BaseModel):
+class OverrideBody(Body):
     # `model_name` collides with pydantic's reserved `model_` prefix, which it
     # warns about on every import of the app. The field name is the right one
     # for the payload (it is the name of the AI model that produced the draft),
@@ -524,7 +499,7 @@ def ai_override_metrics(
 
 
 # ---- Evidence-grounded RAG -------------------------------------------------------
-class EvidenceBody(BaseModel):
+class EvidenceBody(Body):
     question: str
     k: int = 6
 
@@ -539,19 +514,18 @@ def evidence_answer(
     return evidence_rag.answer(body.question, k=body.k)
 
 
-@router.get("/evidence/search")
+@router.post("/evidence/search")
 def evidence_search(
     hospital_id: str = Path(...),
-    q: str = "",
-    k: int = 6,
+    body: EvidenceBody = ...,
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
     audit(caller, "evidence.search")
-    return {"snippets": evidence_rag.search(q, k=k)}
+    return {"snippets": evidence_rag.search(body.question, k=body.k)}
 
 
 # ---- Sepsis EWS + Deterioration Index -------------------------------------------
-class SepsisBody(BaseModel):
+class SepsisBody(Body):
     hr: float | None = None
     rr: float | None = None
     temp_c: float | None = None
@@ -575,7 +549,7 @@ def ews_sepsis(
     return early_warning.sepsis_ews(**body.model_dump())
 
 
-class DeteriorationBody(BaseModel):
+class DeteriorationBody(Body):
     vitals_now: dict[str, float]
     vitals_4h_ago: dict[str, float] | None = None
     new_oxygen_requirement: bool = False
@@ -596,13 +570,13 @@ def ews_deterioration(
 
 
 # ---- HCC capture (MA recapture) -------------------------------------------------
-class HccConditionBody(BaseModel):
+class HccConditionBody(Body):
     icd10: str = Field(..., min_length=3, max_length=10)
     display: str = Field("", max_length=200)
     last_documented_year: int | None = Field(None, ge=1990, le=2100)
 
 
-class HccBody(BaseModel):
+class HccBody(Body):
     conditions: list[HccConditionBody] = Field(..., min_length=1, max_length=60)
     prior_notes: list[str] = Field(default_factory=list, max_length=20)
     current_year: int | None = Field(None, ge=1990, le=2100)
@@ -633,7 +607,7 @@ def hcc_evaluate(
 
 
 # ---- I-PASS / SBAR handoffs ----------------------------------------------------
-class HandoffBody(BaseModel):
+class HandoffBody(Body):
     patient_id: str = Field(..., max_length=64)
 
 
@@ -665,7 +639,7 @@ def handoff_sbar(
 
 
 # ---- Auto-redaction ------------------------------
-class RedactBody(BaseModel):
+class RedactBody(Body):
     segments: list[dict[str, Any]]
 
 
@@ -680,7 +654,7 @@ def scribe_redact(
 
 
 # ---- Ambient scribe — chunked pause/resume recording sessions -------------------
-class ScribeSessionStartBody(BaseModel):
+class ScribeSessionStartBody(Body):
     specialty: str | None = None
 
 
@@ -694,7 +668,7 @@ def scribe_session_start(
     return ambient_scribe.start_session(hospital_id=hospital_id, specialty=body.specialty)
 
 
-class ScribeChunkBody(BaseModel):
+class ScribeChunkBody(Body):
     session_id: str
     chunk: str = Field(..., min_length=1)
 
@@ -706,7 +680,7 @@ def scribe_session_append(
     body: ScribeChunkBody = ...,
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
-    audit(caller, "scribe.session.append", patient_id=body.session_id)
+    audit(caller, "scribe.session.append", target_id=body.session_id)
     result = ambient_scribe.append_transcript_chunk(
         body.session_id, body.chunk, hospital_id=hospital_id)
     if result.get("status") == "unknown_session":
@@ -714,7 +688,7 @@ def scribe_session_append(
     return result
 
 
-class ScribeSessionBody(BaseModel):
+class ScribeSessionBody(Body):
     session_id: str
 
 
@@ -724,7 +698,7 @@ def scribe_session_pause(
     body: ScribeSessionBody = ...,
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
-    audit(caller, "scribe.session.pause", patient_id=body.session_id)
+    audit(caller, "scribe.session.pause", target_id=body.session_id)
     result = ambient_scribe.pause_session(body.session_id, hospital_id=hospital_id)
     if result.get("status") == "unknown_session":
         raise HTTPException(status_code=404, detail="unknown scribe session")
@@ -737,14 +711,14 @@ def scribe_session_resume(
     body: ScribeSessionBody = ...,
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
-    audit(caller, "scribe.session.resume", patient_id=body.session_id)
+    audit(caller, "scribe.session.resume", target_id=body.session_id)
     result = ambient_scribe.resume_session(body.session_id, hospital_id=hospital_id)
     if result.get("status") == "unknown_session":
         raise HTTPException(status_code=404, detail="unknown scribe session")
     return result
 
 
-class ScribeFinalizeBody(BaseModel):
+class ScribeFinalizeBody(Body):
     session_id: str
     refine_note: bool = True
 
@@ -756,11 +730,11 @@ def scribe_session_finalize(
     body: ScribeFinalizeBody = ...,
     caller: dict = Depends(require_clinician),
 ) -> dict[str, Any]:
-    audit(caller, "scribe.session.finalize", patient_id=body.session_id)
+    audit(caller, "scribe.session.finalize", target_id=body.session_id)
     structured = ambient_scribe.finalize_session(
         body.session_id,
         hospital_id=hospital_id,
-        source_ip=request.client.host if request.client else None,
+        source_ip=client_ip.source_ip(request),
         user_agent=request.headers.get("user-agent"),
         refine_note=body.refine_note,
     )
@@ -773,7 +747,7 @@ def scribe_session_finalize(
     return {"structured": structured, "soap_text": soap}
 
 
-class ScribeRegenerateBody(BaseModel):
+class ScribeRegenerateBody(Body):
     structured: dict[str, Any]
     section_name: str = Field(..., min_length=1)
     specialty: str | None = None
@@ -802,7 +776,7 @@ def letters_categories(
     return {"categories": letters.list_categories()}
 
 
-class LetterGenerateBody(BaseModel):
+class LetterGenerateBody(Body):
     template_key: str
     chart_context: dict[str, Any] = {}
     slot_overrides: dict[str, str] | None = None
@@ -820,7 +794,7 @@ def letters_generate(
     )
 
 
-class LetterBatchBody(BaseModel):
+class LetterBatchBody(Body):
     requests: list[dict[str, Any]]
     chart_context: dict[str, Any] = {}
 
@@ -836,7 +810,7 @@ def letters_batch(
 
 
 # ---- Patient education handouts -------------------------------------------------
-class HandoutBody(BaseModel):
+class HandoutBody(Body):
     condition: str = Field(..., min_length=1)
     patient_context: str = ""
     reading_level: str = "standard"
@@ -858,7 +832,7 @@ def education_handout(
     )
 
 
-class HandoutBatchBody(BaseModel):
+class HandoutBatchBody(Body):
     conditions: list[Any]
     reading_level: str = "standard"
     patient_language: str = "en"
@@ -881,7 +855,7 @@ def education_handout_batch(
 
 
 # ---- Evidence-grounded recommendation verification ------------------------------
-class EvidenceGroundBody(BaseModel):
+class EvidenceGroundBody(Body):
     recommendation: str = Field(..., min_length=1)
     context: str = ""
     k: int = 6

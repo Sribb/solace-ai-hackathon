@@ -1,30 +1,10 @@
 import { useEffect, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
-import {
-  ArrowRight,
-  Building2,
-  Check,
-  Copy,
-  Mail,
-  QrCode,
-  UserPlus,
-  Users2,
-} from "lucide-react";
+import { ArrowRight, Building2, Check, Copy, QrCode } from "lucide-react";
 import { Button } from "../ui/Button";
-import {
-  approveAccessRequest,
-  completeOnboarding,
-  denyAccessRequest,
-  getOnboarding,
-  inviteTeammate,
-  listAccessRequests,
-  listCareTeam,
-  type AccessRequest,
-  type CareTeamMember,
-  type OnboardingStatus,
-} from "../../lib/api";
+import { completeOnboarding, getOnboarding, type OnboardingStatus } from "../../lib/api";
 import { getRuntimeConfig } from "../../lib/runtime-config";
-import { errorText } from "../../lib/errors";
+import { TeamManager } from "./TeamManager";
 
 // First-run admin setup, shown over the dashboard until the workspace is marked
 // onboarded. Three steps: confirm workspace, invite the team (and clear any
@@ -35,76 +15,20 @@ type Props = {
 };
 
 const STEPS = ["Workspace", "Your team", "Patient check-in"] as const;
-const ROLES = ["attending", "resident", "nurse", "clinician", "admin"];
 
 export default function OnboardingWizard({ hospitalId, onDone }: Props) {
   const [step, setStep] = useState(0);
   const [status, setStatus] = useState<OnboardingStatus | null>(null);
-  const [team, setTeam] = useState<CareTeamMember[]>([]);
-  const [requests, setRequests] = useState<AccessRequest[]>([]);
-
-  // Invite form
-  const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteName, setInviteName] = useState("");
-  const [inviteRole, setInviteRole] = useState("clinician");
-  const [inviting, setInviting] = useState(false);
-  const [inviteMsg, setInviteMsg] = useState<string | null>(null);
-  const [inviteErr, setInviteErr] = useState<string | null>(null);
 
   const [finishing, setFinishing] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const patientUrl = `${getRuntimeConfig().publicUrl || window.location.origin}/h/${hospitalId}`;
 
-  async function refresh() {
-    try {
-      const [s, t, r] = await Promise.all([
-        getOnboarding(hospitalId),
-        listCareTeam(hospitalId),
-        listAccessRequests(hospitalId),
-      ]);
-      setStatus(s);
-      setTeam(t.members);
-      setRequests(r.requests);
-    } catch {
-      /* non-fatal — wizard still renders with what it has */
-    }
-  }
-
   useEffect(() => {
-    refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Only the name on screen comes from this, so the steps still work without it.
+    getOnboarding(hospitalId).then(setStatus, () => undefined);
   }, [hospitalId]);
-
-  async function handleInvite(e: React.FormEvent) {
-    e.preventDefault();
-    if (inviting || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(inviteEmail.trim())) {
-      setInviteErr("Enter a valid email address.");
-      return;
-    }
-    setInviteErr(null);
-    setInviting(true);
-    try {
-      await inviteTeammate(hospitalId, inviteEmail.trim(), inviteName.trim(), inviteRole);
-      setInviteMsg(`Invite sent to ${inviteEmail.trim()}.`);
-      setInviteEmail("");
-      setInviteName("");
-      refresh();
-    } catch (err) {
-      setInviteErr(errorText(err, "That invite didn't send. Please try again."));
-    } finally {
-      setInviting(false);
-    }
-  }
-
-  async function handleApprove(id: string) {
-    await approveAccessRequest(hospitalId, id);
-    refresh();
-  }
-  async function handleDeny(id: string) {
-    await denyAccessRequest(hospitalId, id);
-    refresh();
-  }
 
   async function handleFinish() {
     setFinishing(true);
@@ -161,98 +85,13 @@ export default function OnboardingWizard({ hospitalId, onDone }: Props) {
               </div>
               <p className="text-[15px] leading-relaxed text-text-muted">
                 You&apos;re signed in as the admin. Next, invite your care team and share the patient
-                check-in link. You can always change these later from the dashboard.
+                check-in link. You can change your team later in Operations, under Your team.
               </p>
             </div>
           )}
 
           {/* Step 1 — team + requests */}
-          {step === 1 && (
-            <div className="flex flex-col gap-5">
-              <form onSubmit={handleInvite} className="flex flex-col gap-3">
-                <div className="flex items-center gap-2 text-[17px] font-medium">
-                  <UserPlus size={16} className="text-primary" aria-hidden />
-                  Invite a teammate
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <input
-                    type="email"
-                    value={inviteEmail}
-                    onChange={(e) => {
-                      setInviteEmail(e.target.value);
-                      if (inviteErr) setInviteErr(null);
-                    }}
-                    aria-label="Teammate's email"
-                    placeholder="teammate@hospital.org"
-                    className="field"
-                  />
-                  <input
-                    type="text"
-                    value={inviteName}
-                    onChange={(e) => setInviteName(e.target.value)}
-                    aria-label="Teammate's name"
-                    placeholder="Name (optional)"
-                    className="field"
-                  />
-                </div>
-                <div className="flex items-center gap-2">
-                  <select
-                    aria-label="Role"
-                    value={inviteRole}
-                    onChange={(e) => setInviteRole(e.target.value)}
-                    className="field"
-                  >
-                    {ROLES.map((r) => (
-                      <option key={r} value={r}>
-                        {r}
-                      </option>
-                    ))}
-                  </select>
-                  <Button type="submit" loading={inviting} disabled={!inviteEmail.trim()} className="flex-1">
-                    <Mail size={15} aria-hidden /> Send invite
-                  </Button>
-                </div>
-                {inviteErr && <div className="text-sm text-error font-medium">{inviteErr}</div>}
-                {inviteMsg && <div className="text-sm text-primary font-medium">{inviteMsg}</div>}
-              </form>
-
-              {requests.length > 0 && (
-                <div className="flex flex-col gap-2">
-                  <div className="text-[13px] text-text-muted font-medium">
-                    Requests to join ({requests.length})
-                  </div>
-                  {requests.map((r) => (
-                    <div key={r.request_id} className="flex items-center justify-between gap-2 rounded-md bg-surface-low px-3 py-2">
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium text-ink truncate">{r.name}</div>
-                        <div className="text-[13px] text-text-muted truncate">{r.email}</div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button onClick={() => handleApprove(r.request_id)} className="btn btn-secondary btn-sm">
-                          Approve
-                        </button>
-                                                <button onClick={() => handleDeny(r.request_id)} className="btn btn-quiet btn-sm">
-                          Deny
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-center gap-2 text-[13px] text-text-muted font-medium">
-                  <Users2 size={13} aria-hidden /> Care team ({team.length})
-                </div>
-                {team.map((m) => (
-                  <div key={m.clinician_id} className="flex items-center justify-between text-sm">
-                    <span className="text-ink truncate">{m.name || m.email}</span>
-                    <span className="text-[13px] text-text-muted font-medium">{m.role}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          {step === 1 && <TeamManager hospitalId={hospitalId} />}
 
           {/* Step 2 — patient QR */}
           {step === 2 && (

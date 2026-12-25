@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import type { EHRRecord } from "../../lib/api";
+import { AlertTriangle } from "lucide-react";
+import type { AllergyGaps, EHRRecord } from "../../lib/api";
 import { Facts } from "../ui/outcome";
 
 type Listed = "allergies" | "medications" | "conditions";
@@ -19,6 +20,28 @@ export function listed(record: EHRRecord, key: Listed): ReactNode {
     );
   }
   return items || "None listed";
+}
+
+/** Shown when a linked record and the check-in disagree about allergies. */
+export function AskAboutAllergies({ gaps }: { gaps: AllergyGaps | null | undefined }) {
+  if (!gaps) return null;
+  return (
+    <div role="note" className="mb-4 rounded-xl bg-error-container p-4 text-[15px] leading-relaxed">
+      <p className="flex items-center gap-2 font-medium text-error">
+        <AlertTriangle size={17} className="shrink-0" aria-hidden /> Ask about allergies
+      </p>
+      {gaps.not_said.length > 0 && (
+        <p className="mt-1">
+          The hospital's record lists <strong className="font-medium">{gaps.not_said.join(", ")}</strong>. They didn't say so at check-in.
+        </p>
+      )}
+      {gaps.not_in_record.length > 0 && (
+        <p className="mt-1">
+          They told us about <strong className="font-medium">{gaps.not_in_record.join(", ")}</strong>. The hospital's record doesn't list it.
+        </p>
+      )}
+    </div>
+  );
 }
 
 export function RecordFacts({ record }: { record: EHRRecord }) {

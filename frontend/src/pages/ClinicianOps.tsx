@@ -1,5 +1,5 @@
 import { useParams } from "react-router-dom";
-import { CalendarClock, ClipboardList, FileText, Globe, HeartHandshake, History, Phone, Timer, Users, Video } from "lucide-react";
+import { CalendarClock, ClipboardList, FileText, Globe, HeartHandshake, History, Phone, Timer, UserCog, Users, Video } from "lucide-react";
 import { PageBody, PageHeader } from "../components/shell/PageHeader";
 import { Tabs, type TabItem } from "../components/ui/Tabs";
 import { useTabParam } from "../hooks/useTabParam";
@@ -13,6 +13,8 @@ import Hl7Pane from "./ops/Hl7Pane";
 import SocialNeedsPane from "./ops/SocialNeedsPane";
 import CareGapsPane from "./ops/CareGapsPane";
 import MissedVisitsPane from "./ops/MissedVisitsPane";
+import TeamPane from "./ops/TeamPane";
+import { useSession } from "../hooks/useSession";
 
 const PANES = {
   find: FindPatientsPane,
@@ -25,6 +27,7 @@ const PANES = {
   history: HistoryPane,
   records: OutsideRecordsPane,
   hl7: Hl7Pane,
+  team: TeamPane,
 };
 type Tab = keyof typeof PANES;
 
@@ -40,15 +43,19 @@ const TABS: TabItem<Tab>[] = [
   { key: "records", label: "Outside records", icon: Globe },
   { key: "hl7", label: "HL7 messages", icon: FileText },
 ];
+const ADMIN_TABS: TabItem<Tab>[] = [...TABS, { key: "team", label: "Your team", icon: UserCog }];
+// The server decides who is an admin. This only hides a tab that would refuse everyone else.
+const ADMIN_ROLES = ["admin", "chief"];
 
 export default function ClinicianOps() {
   const { hospitalId = "demo" } = useParams();
-  const [tab, setTab] = useTabParam(TABS, "find");
+  const tabs = ADMIN_ROLES.includes(useSession()?.role ?? "") ? ADMIN_TABS : TABS;
+  const [tab, setTab] = useTabParam(tabs, "find");
   const Pane = PANES[tab];
   return (
     <div className="glow min-h-full">
       <PageHeader title="Operations" description="Follow-up and records for all of your patients, not only the ones here now.">
-        <Tabs id="ops" label="Operations" items={TABS} value={tab} onChange={setTab} />
+        <Tabs id="ops" label="Operations" items={tabs} value={tab} onChange={setTab} />
       </PageHeader>
       <PageBody>
         <div key={tab} role="tabpanel" id={`ops-panel-${tab}`} aria-labelledby={`ops-tab-${tab}`} className="animate-rise">

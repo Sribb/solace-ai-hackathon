@@ -12,12 +12,6 @@ Two surfaces, one brain:
       POST /api/voice/simulator/turn     — send a user line, get agent reply + audio
       POST /api/voice/simulator/end      — finalize the session
 
-  * Admin (clinician JWT)
-      GET  /api/voice/calls              — recent call list
-      GET  /api/voice/calls/{call_id}    — single transcript
-      GET  /api/voice/stats              — intent breakdown / volume / avg duration
-      GET  /api/voice/appointments       — voice-booked appointments
-
 Security:
   - Simulator endpoints enforce blocklist + rate limiting + content guard (PHI redaction)
   - Twilio turn transcripts run through content guard before Claude
@@ -25,16 +19,17 @@ Security:
 """
 from __future__ import annotations
 
+import json
 import logging
-from typing import Any
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Path, Query, Request
+from fastapi import APIRouter, HTTPException, Path, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from db import storage
-from lib import blocklist, consent, content_guard, quota
-from lib.auth import audit, require_clinician
+from lib import blocklist, client_ip, consent, content_guard, quota, twilio_webhook
+from lib.config import settings
+from lib.limits import Body
 from services import transcription
 from services.voice_agent import intents, prompts, session, tts_cache
 
@@ -86,12 +81,7 @@ def _record_block(call_id: str, base_url: str) -> str:
 
 def _sim_identity(request: Request | None) -> tuple[str | None, str | None, str]:
     """Extract source IP, UA, and computed identity for simulator rate limiting."""
-    source_ip = None
-    user_agent = None
-    if request:
-        source_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else None)
-        user_agent = request.headers.get("user-agent")
-    return source_ip, user_agent, quota.identity_of(source_ip, user_agent)
+    return client_ip.caller(request)
 
 
 @router.post("/incoming")
@@ -105,15 +95,16 @@ async def twilio_incoming(request: Request) -> Response:
     blocklist.enforce(identity, source_ip=source_ip)
     quota.check_and_consume(identity, "voice.inbound", source_ip=source_ip)
 
-    form = dict(await request.form())
+    base_url = _base_url(request)
+    form = await twilio_webhook.verified_form(request, base_url, source_ip=source_ip, identity=identity)
     call_sid = form.get("CallSid", "")
     caller = form.get("From", "")
     to = form.get("To", "")
-    base_url = _base_url(request)
 
-    # Map the dialed number to a hospital. Default to demo for now; production
-    # looks up `to` against `solace-hospitals.voice_phone_number`.
     hospital_id = _hospital_for_dialed_number(to)
+    if not hospital_id:
+        log.error("a call came in on a number that no hospital is set up for")
+        return _twiml("<Say>This number is not in service. If this is an emergency, hang up and dial 9 1 1.</Say><Hangup/>")
 
     # Default to English greeting; Claude switches if the caller does.
     rec = session.start(
@@ -141,16 +132,16 @@ async def twilio_incoming(request: Request) -> Response:
 
 
 @router.post("/turn/{call_id}")
-async def twilio_turn(call_id: str = Path(...), request: Request = None) -> Response:
+async def twilio_turn(request: Request, call_id: str = Path(...)) -> Response:
     """Twilio posts the recording URL after each <Record>. We transcribe with Whisper,
     pass to Claude, and reply with the next TwiML."""
     source_ip, _ua, identity = _sim_identity(request)
     blocklist.enforce(identity, source_ip=source_ip)
     quota.check_and_consume(identity, "voice.inbound", source_ip=source_ip)
 
-    form = dict(await request.form()) if request else {}
-    recording_url = form.get("RecordingUrl", "")
     base_url = _base_url(request)
+    form = await twilio_webhook.verified_form(request, base_url, source_ip=source_ip, identity=identity)
+    recording_url = form.get("RecordingUrl", "")
     rec = session.get(call_id)
     if not rec:
         # Stale callback — bail gracefully.
@@ -235,7 +226,11 @@ async def twilio_turn(call_id: str = Path(...), request: Request = None) -> Resp
 @router.post("/status")
 async def twilio_status(request: Request) -> Response:
     """Twilio status callback. We finalize sessions when the call really ends."""
-    form = dict(await request.form())
+    source_ip, _ua, identity = _sim_identity(request)
+    blocklist.enforce(identity, source_ip=source_ip)
+    form = await twilio_webhook.verified_form(
+        request, _base_url(request), source_ip=source_ip, identity=identity,
+    )
     call_sid = form.get("CallSid", "")
     status = form.get("CallStatus", "")
     if call_sid and status in {"completed", "failed", "busy", "no-answer", "canceled"}:
@@ -248,14 +243,14 @@ async def twilio_status(request: Request) -> Response:
 # --- Browser simulator ---------------------------------------------------------------
 
 
-class SimulatorStartBody(BaseModel):
+class SimulatorStartBody(Body):
     model_config = ConfigDict(extra="forbid")
 
     hospital_id: str = Field("demo", max_length=64)
     language: str = Field("en", max_length=8)
 
 
-class SimulatorTurnBody(BaseModel):
+class SimulatorTurnBody(Body):
     model_config = ConfigDict(extra="forbid")
 
     call_id: str = Field(..., max_length=64)
@@ -267,6 +262,9 @@ def simulator_start(body: SimulatorStartBody, request: Request = None) -> dict:
     source_ip, user_agent, identity = _sim_identity(request)
     blocklist.enforce(identity, source_ip=source_ip)
     quota.check_and_consume(identity, "voice_simulator", source_ip=source_ip)
+    # Anyone can open this, and it can book. So it never touches a real hospital's schedule.
+    if body.hospital_id != settings.demo_hospital_id:
+        raise HTTPException(status_code=404, detail="The practice phone call is only for the demo hospital.")
 
     rec = session.start(
         hospital_id=body.hospital_id,
@@ -346,7 +344,7 @@ def simulator_turn(body: SimulatorTurnBody, request: Request = None) -> dict:
     }
 
 
-class SimulatorEndBody(BaseModel):
+class SimulatorEndBody(Body):
     model_config = ConfigDict(extra="forbid")
 
     call_id: str = Field(..., max_length=64)
@@ -365,53 +363,6 @@ def simulator_end(body: SimulatorEndBody, request: Request = None) -> dict:
     return {"ok": True}
 
 
-# --- Admin / dashboard ---------------------------------------------------------------
-
-
-@router.get("/calls")
-def list_calls(
-    hospital_id: str = Query("demo"),
-    caller: dict = Depends(require_clinician),
-) -> dict:
-    audit(caller, "voice.calls.list")
-    rows = session.list_recent(hospital_id=hospital_id, limit=50)
-    # Strip the live `history` field from API response — it carries internal Claude
-    # message blocks (tool_use objects) that aren't useful for the UI.
-    cleaned = [{k: v for k, v in r.items() if k != "history"} for r in rows]
-    return {"calls": cleaned}
-
-
-@router.get("/calls/{call_id}")
-def get_call(
-    call_id: str = Path(...),
-    hospital_id: str = Query("demo"),
-    caller: dict = Depends(require_clinician),
-) -> dict:
-    audit(caller, "voice.calls.detail", patient_id=call_id)
-    rec = session.get(call_id)
-    if not rec or rec.get("hospital_id") != hospital_id:
-        raise HTTPException(status_code=404, detail="call not found")
-    return {k: v for k, v in rec.items() if k != "history"}
-
-
-@router.get("/stats")
-def voice_stats(
-    hospital_id: str = Query("demo"),
-    caller: dict = Depends(require_clinician),
-) -> dict:
-    audit(caller, "voice.stats")
-    return session.stats(hospital_id=hospital_id)
-
-
-@router.get("/appointments")
-def list_voice_appointments(
-    hospital_id: str = Query("demo"),
-    caller: dict = Depends(require_clinician),
-) -> dict:
-    audit(caller, "voice.appointments.list")
-    return {"appointments": storage.list_appointments(hospital_id=hospital_id)}
-
-
 # --- Helpers -----------------------------------------------------------------------
 
 
@@ -425,13 +376,19 @@ def _base_url(request: Request | None) -> str:
     return f"{fwd_proto}://{fwd_host}".rstrip("/")
 
 
-def _hospital_for_dialed_number(to: str) -> str:
-    """Look up which hospital a dialed Twilio number belongs to.
+def _hospital_for_dialed_number(to: str) -> str | None:
+    """The hospital a phone number belongs to, or None if it isn't anyone's.
 
-    Fast path for v1: every number routes to "demo". Real version queries
-    `solace-hospitals` GSI on `voice_phone_number`.
+    SOLACE_PHONE_NUMBERS holds {"+15551234567": "hospital-id"}. A deployed server
+    takes no call on a number that isn't listed: it would file a real patient's call
+    under the wrong hospital. On a laptop there is only the demo.
     """
-    return "demo"
+    try:
+        known = json.loads(settings.solace_phone_numbers or "{}")
+    except json.JSONDecodeError:
+        log.error("SOLACE_PHONE_NUMBERS is not valid JSON")
+        known = {}
+    return known.get(to) or (settings.demo_hospital_id if settings.solace_mode == "local" else None)
 
 
 def _whisper_from_twilio_url(recording_url: str) -> str:
@@ -445,7 +402,7 @@ def _whisper_from_twilio_url(recording_url: str) -> str:
 
     import httpx
 
-    url = recording_url + ".mp3" if not recording_url.endswith(".mp3") else recording_url
+    url = twilio_webhook.recording_address(recording_url)
 
     # Authenticate with Twilio credentials
     twilio_sid = os.environ.get("TWILIO_ACCOUNT_SID", "")

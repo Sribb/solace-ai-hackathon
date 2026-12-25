@@ -2,6 +2,11 @@ import { CONSENT_VERSION } from "../../../lib/intake-form";
 import { t, type LangCode } from "../../../lib/i18n";
 import { PublicDemoNotice } from "../PublicDemoNotice";
 
+// Who receives what a patient gives us. A clinic's server refuses to start with any other
+// AI service. The demo has no AI, only the browser maker's speech tool.
+const CLINIC_SERVICES = "Amazon Web Services";
+const DEMO_SERVICES = "Google, Apple, Microsoft";
+
 type Props = {
   language: LangCode;
   publicDemo: boolean;
@@ -49,7 +54,7 @@ export function WelcomeStep({ language, publicDemo, name, onName, consent, onCon
             className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
           />
           <div className="flex-1 text-[15px] leading-relaxed">
-            <span className="font-semibold">{t("consent_lead", language)}</span> {t("consent_body", language)}
+            <span className="font-semibold">{t("consent_lead", language)}</span> {t("consent_body", language).replace("{services}", publicDemo ? DEMO_SERVICES : CLINIC_SERVICES)}
             <div className="mt-1.5 text-[13px] text-text-muted">
               {t("consent_decline", language)} (v{CONSENT_VERSION})
             </div>

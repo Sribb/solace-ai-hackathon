@@ -914,6 +914,6 @@ def transparency_summary() -> dict[str, Any]:
             "bias_audit_detail": "/api/governance/bias-audit/{model_id}",
             "transparency_summary": "/api/governance/transparency-summary",
             "override_metrics": "/api/governance/override-metrics",
-            "override_log": "/api/governance/override-log",
+            "override_log": "/api/{hospital_id}/admin/ai-overrides",
         },
     }

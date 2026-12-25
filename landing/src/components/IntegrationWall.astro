@@ -7,14 +7,15 @@
 
    Two rails, always running, in opposite directions and at different speeds.
    That does three things a static grid cannot: the list runs off both edges so
-   ten vendors imply more than ten, the counter-motion keeps the eye finding
+   eight vendors imply more than eight, the counter-motion keeps the eye finding
    new pairings rather than settling on a shape, and the section has something
    to do while you are reading the heading.
 
    No JavaScript.
 
-   Heading is "Connects to", NOT "Trusted by" — these are integration targets,
-   not customers. */
+   Heading is "Built to connect", NOT "Trusted by": these are integration targets,
+   not customers, and each vendor still has to approve Solace. List only systems with
+   a connector in backend/lib/ehr_connectors.py. */
 const vendors = [
   { name: 'Epic',           src: '/assets/logos/epic.png' },
   { name: 'Oracle Cerner',  src: '/assets/logos/cerner.png' },
@@ -23,9 +24,7 @@ const vendors = [
   { name: 'NextGen',        src: '/assets/logos/nextgen.png' },
   { name: 'eClinicalWorks', src: '/assets/logos/eclinicalworks.png' },
   { name: 'Veradigm',       src: '/assets/logos/veradigm.png' },
-  { name: 'AdvancedMD',     src: '/assets/logos/advancedmd.png' },
   { name: 'DrChrono',       src: '/assets/logos/drchrono.png' },
-  { name: 'Elation Health', src: '/assets/logos/elation.png' },
 ];
 
 /* Each rail is ONE unit repeated three times, and the units have to be
@@ -49,15 +48,19 @@ const protocols = [
   { name: '', src: '/assets/logos/fhir.png', proto: true },
 ];
 
-const unitA = [...vendors.slice(0, 5), protocols[1]];
-const unitB = [...vendors.slice(5), protocols[0]];
+const unitA = [...vendors.slice(0, 4), protocols[1]];
+const unitB = [...vendors.slice(4), protocols[0]];
 const railA = [...unitA, ...unitA, ...unitA];
 const railB = [...unitB, ...unitB, ...unitB];
 ---
 
 <section class="wall" data-background-color="secondary-default" aria-labelledby="wall-heading">
   <div class="container wall__head">
-    <h2 id="wall-heading" class="wall__lede">Connects to the EHR you already run</h2>
+    <h2 id="wall-heading" class="wall__lede">Built to connect to the EHR you already run</h2>
+    <p class="wall__note">
+      Each record system approves apps before a clinic can use them. Names and logos belong to
+      their owners, who don't endorse Solace.
+    </p>
   </div>
 
   <div class="wall__rails" aria-hidden="true">
@@ -83,7 +86,7 @@ const railB = [...unitB, ...unitB, ...unitB];
   {/* The rails are decorative duplicates, so the real list is stated once for
       anything that does not render CSS animations or read images. */}
   <p class="visually-hidden">
-    Supported integrations: {vendors.map((v) => v.name).join(', ')}. Over HL7 v2, FHIR R4,
+    Built to connect to: {vendors.map((v) => v.name).join(', ')}. Over HL7 v2, FHIR R4,
     SMART on FHIR and CDS Hooks.
   </p>
 
@@ -100,6 +103,14 @@ const railB = [...unitB, ...unitB, ...unitB];
     font-weight: var(--font-weight-medium);
     letter-spacing: var(--letter-spacing-heading);
     color: var(--color-text-base);
+  }
+
+  .wall__note {
+    max-inline-size: 56ch;
+    margin: var(--space-3x) auto 0;
+    text-align: center;
+    font-size: var(--font-size-text-small);
+    color: var(--color-text-sub);
   }
 
   .wall__rails { display: flex; flex-direction: column; gap: 0; }

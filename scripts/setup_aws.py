@@ -7,6 +7,7 @@ accounts without hardcoding a key UUID.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 
@@ -16,6 +17,13 @@ from botocore.exceptions import ClientError
 REGION = "us-east-1"
 ACCOUNT_ID = boto3.client("sts").get_caller_identity()["Account"]
 BUCKET = f"solace-media-{ACCOUNT_ID}"
+# The one site that may read a photo or a recording: this clinic's own Solace address.
+SITE = os.environ.get("APP_BASE_URL", "").rstrip("/")
+if not SITE.startswith("https://"):
+    sys.exit("Set APP_BASE_URL to this clinic's https:// Solace address, then run this again.")
+# A check-in is kept for a day (db/storage.py). Its photo and audio go with it.
+MEDIA_KINDS = ("photos", "audio")
+MEDIA_DAYS = 1
 
 ddb = boto3.client("dynamodb", region_name=REGION)
 s3 = boto3.client("s3", region_name=REGION)
@@ -178,8 +186,21 @@ def setup_tables() -> None:
             {"AttributeName": "seq", "KeyType": "RANGE"},
         ],
     )
+    # Messages, results to follow up and scribe sessions. See backend/db/shared_store.py.
+    _create(
+        "solace-records",
+        AttributeDefinitions=[
+            {"AttributeName": "pk", "AttributeType": "S"},
+            {"AttributeName": "sk", "AttributeType": "S"},
+        ],
+        KeySchema=[
+            {"AttributeName": "pk", "KeyType": "HASH"},
+            {"AttributeName": "sk", "KeyType": "RANGE"},
+        ],
+    )
+
     _wait(["solace-patients", "solace-hospitals", "solace-prescriptions", "solace-notes",
-           "solace-calls", "solace-appointments", "solace-encounter-ledger"])
+           "solace-calls", "solace-appointments", "solace-encounter-ledger", "solace-records"])
 
     print("Point-in-time recovery:")
     for tbl in ("solace-encounter-ledger",):
@@ -193,7 +214,7 @@ def setup_tables() -> None:
             print(f"  [warn]  PITR on {tbl}: {e.response['Error']['Code']}")
 
     print("Enabling TTL:")
-    for tbl, attr in [("solace-patients", "ttl"), ("solace-calls", "ttl")]:
+    for tbl, attr in [("solace-patients", "ttl"), ("solace-calls", "ttl"), ("solace-records", "until")]:
         try:
             ddb.update_time_to_live(
                 TableName=tbl,
@@ -231,7 +252,7 @@ def setup_bucket() -> None:
             {
                 "AllowedHeaders": ["*"],
                 "AllowedMethods": ["GET", "HEAD"],
-                "AllowedOrigins": ["*"],
+                "AllowedOrigins": [SITE],
                 "ExposeHeaders": ["ETag", "Content-Length"],
                 "MaxAgeSeconds": 3000,
             }
@@ -251,6 +272,30 @@ def setup_bucket() -> None:
         },
     )
     print("  [ok] public access blocked (presigned URLs still work)")
+
+    # Lets each audit entry be locked for six years as it is written (lib/audit.py).
+    # Photos and audio carry no lock, so they still go after a day.
+    s3.put_bucket_versioning(Bucket=BUCKET, VersioningConfiguration={"Status": "Enabled"})
+    s3.put_object_lock_configuration(Bucket=BUCKET, ObjectLockConfiguration={"ObjectLockEnabled": "Enabled"})
+    print("  [ok] audit entries can be locked against deletion")
+
+    # The audit archive shares this bucket and is never deleted, only moved somewhere cheaper.
+    s3.put_bucket_lifecycle_configuration(
+        Bucket=BUCKET,
+        LifecycleConfiguration={
+            "Rules": [
+                *({
+                    "ID": f"{kind}-expire", "Status": "Enabled", "Filter": {"Prefix": f"{kind}/"},
+                    "Expiration": {"Days": MEDIA_DAYS}, "NoncurrentVersionExpiration": {"NoncurrentDays": 1},
+                } for kind in MEDIA_KINDS),
+                {
+                    "ID": "audit-archive", "Status": "Enabled", "Filter": {"Prefix": "audit-archive/"},
+                    "Transitions": [{"Days": 90, "StorageClass": "GLACIER"}],
+                },
+            ],
+        },
+    )
+    print(f"  [ok] photos and audio deleted after {MEDIA_DAYS} day, audit archive kept")
 
     # HIPAA §164.312 — default encryption with CMK for all objects at rest
     if CMK_ARN:

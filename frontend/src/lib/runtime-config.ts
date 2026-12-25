@@ -40,7 +40,8 @@ export async function loadRuntimeConfig(): Promise<RuntimeConfig> {
       if (cached.apiBaseUrl) api.defaults.baseURL = cached.apiBaseUrl;
       // The demo's backend sleeps when nobody is using it and takes about ten
       // seconds to load its models. Wake it while the visitor reads the page.
-      if (cached.publicDemo) void fetch(`${cached.apiBaseUrl}/health`).catch(() => undefined);
+      // Read the answer: an unread one keeps its connection open.
+      if (cached.publicDemo) void fetch(`${cached.apiBaseUrl}/health`).then((h) => h.text()).catch(() => undefined);
       return cached;
     }
   } catch {

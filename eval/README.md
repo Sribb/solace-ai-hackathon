@@ -7,8 +7,8 @@ Each check-in runs through the same code the intake endpoint runs (`backend/rout
 | | Emergencies shown ESI 3 or calmer | Everyday shown ESI 1 or 2 |
 |---|---|---|
 | Model alone (intake before 2026-12-06) | 189 of 190 | 0 of 97 |
-| Model + red-flag rules, AI translation off | 48 of 190 | 1 of 97 |
-| Model + red-flag rules + AI translation (what the live demo runs) | 23 of 190 (English 15 of 53, other languages 8 of 137) | 1 of 97 |
+| Model + red-flag rules, AI translation off (what the live demo runs) | 48 of 190 | 1 of 97 |
+| Model + red-flag rules + AI translation | 23 of 190 (English 15 of 53, other languages 8 of 137) | 1 of 97 |
 
 Run it (from the repo root, with the backend requirements and `backend/models/` in place):
 

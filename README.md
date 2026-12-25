@@ -36,7 +36,7 @@ These are from the current live demo. Every patient is made up.
 > **Repo layout** — three independent pieces:
 > | Folder | What | Where it runs |
 > |---|---|---|
-> | `landing/` | Marketing site ([live](https://mysolaceclinic.com)) | Vercel, auto-deploys from `main` (see `landing/README.md`) |
+> | `landing/` | Marketing site ([live](https://mysolaceclinic.com)) | Vercel, published from the team's separate repo. A push here doesn't update it |
 > | `frontend/` | The product app (patient intake + Atlas clinician terminal) | solace-ai-demo.vercel.app |
 > | `backend/` | FastAPI | Vercel for the public demo (`hosted/`, `scripts/build_hosted.sh`), AWS Lambda for the production design |
 
@@ -124,7 +124,7 @@ Patient phone ─► QR /patient ──► Vite + React SPA
                           Secrets Manager (CMK)
 ```
 
-All AI inference routes through AWS-managed services covered under the **AWS Business Associate Agreement** — no separate vendor BAAs required.
+In a clinic, every AI request goes to AWS services that Amazon will cover under its health-data agreement (BAA). Solace has not signed that agreement yet, and no clinic is live.
 
 ### Stack
 

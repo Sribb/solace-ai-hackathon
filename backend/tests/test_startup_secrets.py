@@ -144,3 +144,21 @@ def test_the_signing_key_is_checked_at_startup_not_at_first_login(clean_env, mon
     with pytest.raises(RuntimeError, match="(?i)signing"):
         config.assert_signing_key_present()
     assert calls, "the signing key was never actually fetched"
+
+
+@pytest.mark.parametrize("name, value", [
+    ("CLAUDE_PROVIDER", "direct"), ("TRANSCRIPTION_PROVIDER", "openai"), ("TTS_PROVIDER", "elevenlabs"),
+])
+def test_a_real_deployment_will_not_start_with_an_uncovered_ai_service(monkeypatch, name, value):
+    """COMP-005. No agreement covers patient data sent to these."""
+    from lib import config  # noqa: PLC0415
+
+    for other in config._COVERED_AI:
+        monkeypatch.delenv(other, raising=False)
+    monkeypatch.setattr(config.settings, "solace_mode", "aws")
+    config.assert_ai_is_covered()  # the defaults are fine
+    monkeypatch.setenv(name, value)
+    with pytest.raises(RuntimeError, match=name):
+        config.assert_ai_is_covered()
+    monkeypatch.setattr(config.settings, "solace_mode", "local")
+    config.assert_ai_is_covered()  # a laptop with made-up patients may use anything

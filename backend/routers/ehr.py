@@ -11,15 +11,16 @@ import logging
 import os
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Path
+from pydantic import Field
 
 from db import storage
 from lib import ehr_directory, tenancy
 from lib.auth import audit, require_clinician
 from lib.config import settings
+from lib.limits import Body
 from routers.ehr_connection import say
-from services import ehr_gateway, ehr_live, ehr_shapes, fhir_patient_search
+from services import ehr_gateway, ehr_live, ehr_shapes, fhir_patient_search, record_check
 
 log = logging.getLogger(__name__)
 
@@ -46,33 +47,6 @@ def _from_ddb(obj):
     return obj
 
 
-@router.get("/ehr/search")
-def search(
-    hospital_id: str = Path(...),
-    name: str = Query("", min_length=0, max_length=80),
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    """Fuzzy lookup: matches `name` against `name_lower` prefix on the GSI.
-
-    Returns at most 5 records. Clinician's view, not the patient's.
-    """
-    audit(caller, "ehr.search", extra={"q": name})
-    q = name.strip().lower()
-    try:
-        if not q:
-            return {"results": []}
-        resp = _table().query(
-            IndexName="hospital_name-index",
-            KeyConditionExpression="hospital_id = :h AND begins_with(name_lower, :q)",
-            ExpressionAttributeValues={":h": hospital_id, ":q": q},
-            Limit=5,
-        )
-    except Exception as e:  # noqa: BLE001
-        log.warning("ehr search failed: %s", e)
-        raise HTTPException(status_code=500, detail="EHR search unavailable")
-    return {"results": [_from_ddb(r) for r in resp.get("Items", [])]}
-
-
 @router.get("/ehr/lookup-by-patient/{patient_id}")
 def lookup_by_patient(
     hospital_id: str = Path(...),
@@ -94,8 +68,14 @@ def lookup_by_patient(
     audit(caller, "ehr.lookup_by_patient", patient_id=patient_id)
     p = tenancy.require_patient(patient_id, hospital_id)
     conn = ehr_live.for_caller(caller)
-    if conn:
-        return _lookup_live(p, conn)
+    found = _lookup_live(p, conn) if conn else _lookup(p, hospital_id)
+    # Only for a record someone linked. A match by name could still be another person's allergies.
+    if found.get("record") and found.get("match_method") == "fhir_stored_id":
+        found["allergies_to_ask_about"] = record_check.allergies_to_ask_about(p, found["record"])
+    return found
+
+
+def _lookup(p: dict[str, Any], hospital_id: str) -> dict[str, Any]:
     if settings.solace_mode != "aws" and not fhir_patient_search.connected():
         return {"record": None, "reason": "not_connected"}
 
@@ -213,8 +193,7 @@ def _lookup_live(p: dict[str, Any], conn: ehr_live.Connection) -> dict[str, Any]
 # ----------------------------------------------------------------------------------
 # EHR gateway write-back + diagnostics
 #
-# The fixed-path routes below MUST stay declared before the `/ehr/{mrn}` catch-all
-# or FastAPI would route e.g. /ehr/vendor-status to get_by_mrn(mrn="vendor-status").
+# Nothing here takes a name or record number in the address: addresses end up in logs.
 # ----------------------------------------------------------------------------------
 
 
@@ -258,7 +237,7 @@ def vendor_status(
     return ehr_gateway.vendor_status(cfg)
 
 
-class EhrWriteBody(BaseModel):
+class EhrWriteBody(Body):
     """Write-back request — a FHIR resource (or HL7-shaped resource) to push to
     the hospital's EHR. `dry_run` performs no external I/O and previews routing."""
 
@@ -289,11 +268,13 @@ def write_back(
         caller, "ehr.write_back", patient_id=body.patient_id or None,
         extra={"resource_type": resource_type, "dry_run": body.dry_run},
     )
+    if not body.patient_id:
+        raise HTTPException(status_code=400, detail="Say which chart this comes from.")
+    chart = tenancy.require_patient(body.patient_id, hospital_id)
     conn = ehr_live.for_caller(caller)
     if conn:
-        if not body.patient_id:
-            raise HTTPException(status_code=400, detail="Say which chart this comes from.")
-        return _save_live(tenancy.require_patient(body.patient_id, hospital_id), resource, conn, only_show=body.dry_run)
+        return _save_live(chart, resource, conn, only_show=body.dry_run)
+    _same_person(chart, resource)
     cfg = _ehr_config(hospital_id)
     try:
         result = ehr_gateway.write_resource(
@@ -312,6 +293,14 @@ def write_back(
     return result
 
 
+def _same_person(chart: dict[str, Any], resource: dict[str, Any]) -> None:
+    """Refuse to file one patient's note under another."""
+    subject = (resource.get("subject") or resource.get("patient") or {}).get("reference") or ""
+    known = {str(chart[k]) for k in ("patient_id", "ehr_fhir_id", "mrn") if chart.get(k)}
+    if subject and subject.rpartition("/")[2] not in known:
+        raise HTTPException(status_code=409, detail="This is about a different patient than the chart it came from.")
+
+
 def _save_live(
     chart: dict[str, Any], resource: dict[str, Any], conn: ehr_live.Connection, *, only_show: bool,
 ) -> dict[str, Any]:
@@ -328,7 +317,7 @@ def _save_live(
         raise say(e) from e
 
 
-class RecordLinkBody(BaseModel):
+class RecordLinkBody(Body):
     patient_id: str = Field(..., max_length=64)
     # A FHIR id. Kept to its own character set because it becomes part of an address.
     fhir_id: str = Field("", max_length=64, pattern=r"^[A-Za-z0-9\-.]*$")
@@ -344,17 +333,19 @@ def link_record(
     tenancy.require_patient(body.patient_id, hospital_id)
     audit(caller, "ehr.link" if body.fhir_id else "ehr.unlink", patient_id=body.patient_id)
     conn = ehr_live.for_caller(caller)
+    mrn = ""
     if conn and body.fhir_id:
         try:
-            ehr_live.read(conn, "Patient", body.fhir_id)  # a mistyped ID must not become a link
+            # A mistyped ID must not become a link.
+            mrn = fhir_patient_search.summary(ehr_live.read(conn, "Patient", body.fhir_id))["mrn"]
         except ehr_live.RecordError as e:
             raise say(e) from e
     home = ehr_directory.home(conn.url) if conn and body.fhir_id else ""
-    storage.update_patient(body.patient_id, {"ehr_fhir_id": body.fhir_id, "ehr_home": home})
+    storage.update_patient(body.patient_id, {"ehr_fhir_id": body.fhir_id, "ehr_home": home, "ehr_mrn": mrn})
     return {"patient_id": body.patient_id, "ehr_fhir_id": body.fhir_id or None}
 
 
-class PatientMatchBody(BaseModel):
+class PatientMatchBody(Body):
     """Demographics to match against a set of FHIR Patient candidate resources."""
 
     query: dict[str, Any] = Field(
@@ -384,17 +375,3 @@ def patient_match(
         raise HTTPException(
             status_code=400, detail=f"invalid patient-match input: {e}",
         ) from e
-
-
-@router.get("/ehr/{mrn}")
-def get_by_mrn(
-    hospital_id: str = Path(...),
-    mrn: str = Path(...),
-    caller: dict = Depends(require_clinician),
-) -> dict[str, Any]:
-    audit(caller, "ehr.get_by_mrn", extra={"mrn": mrn})
-    resp = _table().get_item(Key={"mrn": mrn})
-    item = resp.get("Item")
-    if not item or item.get("hospital_id") != hospital_id:
-        raise HTTPException(status_code=404, detail="EHR record not found")
-    return _from_ddb(item)

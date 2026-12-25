@@ -132,7 +132,7 @@ def test_a_cross_tenant_attempt_is_audited(alpha_client, beta_patient, monkeypat
 
 # ── The structural rule, so the twelfth route cannot happen again ────────────
 
-_AUTH_HINTS = ("require_clinician", "current_clinician", "require_auth", "require_admin")
+_AUTH_HINTS = ("require_clinician", "require_manager", "require_prescriber", "require_admin", "current_clinician", "require_auth")
 
 # Resolving patient-scoped data without going through the shared helper.
 _RESOLVERS = (

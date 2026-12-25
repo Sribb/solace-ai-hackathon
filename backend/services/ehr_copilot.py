@@ -31,7 +31,7 @@ from lib.acuity import current_esi
 from lib.claude import ToolUseBlock
 from lib.config import settings
 from lib.content_guard import without_names
-from services import chart_brief, drug_interactions, ehr_live, fhir_patient_search, hedis
+from services import chart_brief, drug_interactions, drug_names, ehr_live, fhir_patient_search, hedis
 
 log = logging.getLogger(__name__)
 
@@ -67,7 +67,7 @@ def build_context(hospital_id: str, patient_id: str, conn=None) -> dict[str, Any
         "sex": info.get("sex") or info.get("gender") or "",
         "chief_complaint": patient.get("chief_complaint") or patient.get("complaint") or "",
         "conditions": chart_brief.names(info.get("conditions") or info.get("medical_conditions") or info.get("history")),
-        "medications": chart_brief.names(info.get("medications") or info.get("meds")),
+        "medications": chart_brief.names(drug_names.taking(info)),
         "allergies": chart_brief.names(info.get("allergies")),
         "transcript": patient.get("transcript") or "",
         "vitals": _parse_medical_info(patient.get("measured_vitals")) or patient.get("vitals") or info.get("vitals") or {},

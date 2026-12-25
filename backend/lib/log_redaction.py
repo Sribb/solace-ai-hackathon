@@ -1,4 +1,4 @@
-"""CloudWatch log redaction — strip patient_id UUIDs + Bearer tokens from access logs.
+"""Keeps patients out of the logs: record ids, tokens, emails, phones, searches and error text.
 
 FastAPI + uvicorn log every request line including the path
 (`POST /api/demo/patients/fbc01b0a-... /refine-triage 200`). That UUID is a
@@ -14,6 +14,9 @@ from __future__ import annotations
 
 import logging
 import re
+import traceback
+
+from lib.config import is_deployed
 
 # UUID4 shape: 8-4-4-4-12 hex
 _UUID_RX = re.compile(
@@ -25,16 +28,48 @@ _BEARER_RX = re.compile(r"Bearer\s+[A-Za-z0-9._\-]+", re.IGNORECASE)
 _NONCE_RX = re.compile(r"(intake_token[=:]\s*)[A-Za-z0-9_\-]{20,}")
 
 
+_EMAIL_RX = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
+_PHONE_RX = re.compile(r"(?<![\w.\-])(?:\+?1[\s.\-]?)?(?:\(\d{3}\)\s?|\d{3}[\s.\-])\d{3}[\s.\-]\d{4}(?![\w\-])|\+\d{10,15}\b")
+# What someone searched for, when it ends up in an address.
+_ASKED_RX = re.compile(r"([?&](?:q|query|name|first_name|last_name|given|family|birthdate|birth_date|dob|phone|email|mrn|identifier|token|code|state)=)[^&\s\"']+", re.IGNORECASE)
+
+
 def _clean(text: str) -> str:
+    text = _ASKED_RX.sub(r"\1[REDACTED]", text)
+    text = _EMAIL_RX.sub("[EMAIL]", text)
+    text = _PHONE_RX.sub("[PHONE]", text)
     text = _UUID_RX.sub("[PID]", text)
     text = _BEARER_RX.sub("Bearer [REDACTED]", text)
     return _NONCE_RX.sub(r"\1[REDACTED]", text)
+
+
+def _where(exc_info) -> str | None:
+    """The error's type and the lines it came through. Its message only on a developer's own
+    machine: an error often quotes the value that caused it, and here that can be a patient's."""
+    kind, error, trail = exc_info if isinstance(exc_info, tuple) else (None, None, None)
+    if kind is None:
+        return None
+    if not is_deployed():
+        return _clean("".join(traceback.format_exception(kind, error, trail)).rstrip())
+    return "".join(traceback.format_tb(trail)) + f"{kind.__name__} (message left out)"
+
+
+def _kind(error: BaseException) -> str:
+    """What went wrong without quoting it: the type, and the other side's code if it sent one."""
+    answer = getattr(error, "response", None)
+    code = answer.get("Error", {}).get("Code") if isinstance(answer, dict) else getattr(answer, "status_code", None)
+    known = f" {code}" if re.fullmatch(r"[A-Za-z0-9.]{1,60}", str(code or "")) else ""
+    return f"{type(error).__name__}{known} (message left out)"
 
 
 class RedactPatientUUIDsFilter(logging.Filter):
     """Rewrite `msg`/`args` of every log record to redact UUIDs + bearer tokens."""
 
     def filter(self, record: logging.LogRecord) -> bool:
+        if record.exc_info and not record.exc_text:
+            record.exc_text = _where(record.exc_info)
+        if isinstance(record.args, tuple) and any(isinstance(a, BaseException) for a in record.args) and is_deployed():
+            record.args = tuple(_kind(a) if isinstance(a, BaseException) else a for a in record.args)
         # Format the final message ourselves so we can redact even %-args
         try:
             msg = record.getMessage()

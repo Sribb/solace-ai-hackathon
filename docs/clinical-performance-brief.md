@@ -95,9 +95,9 @@ This is broader than every named competitor (Abridge 1, Suki 4, Phreesia 19, Cle
 | Control | Status |
 |---|---|
 | HIPAA Safe Harbor PII redaction (15 identifiers) | Live, scanning every transcript before AI submission. `backend/lib/content_guard.py` |
-| Audit log immutability + 6-year retention design | Live, dual-write DDB + CMK-encrypted S3 JSONL. `backend/lib/audit.py` |
-| Encryption at rest via single CMK | Live across DynamoDB, S3, Secrets Manager. `scripts/setup_security.py` |
-| TLS 1.2 enforced in transit | Live across CloudFront → API Gateway → Lambda |
+| Audit log immutability + 6-year retention design | Built, not running for a clinic yet. Dual-write DDB + CMK-encrypted S3 JSONL. `backend/lib/audit.py` |
+| Encryption at rest via single CMK | Built, not running for a clinic yet. Covers DynamoDB, S3, Secrets Manager. `scripts/setup_security.py` |
+| TLS 1.2 enforced in transit | Built, not running for a clinic yet. Covers CloudFront → API Gateway → Lambda |
 | BAA-covered AI providers default | `CLAUDE_PROVIDER=bedrock`, `TRANSCRIPTION_PROVIDER=aws`, `TTS_PROVIDER=aws` |
 | Clinician session timeout + brute-force lockout | 30-minute absolute, 15-minute idle, 5-attempt lockout. `backend/lib/jwt_auth.py` |
 | HITRUST / SOC 2 attestation | **Not yet.** Controls are in place; third-party audit is the next compliance step |

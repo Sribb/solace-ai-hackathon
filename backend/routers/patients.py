@@ -6,14 +6,15 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from db import storage
 from db.constants import STATUS_SEEN, STATUS_WAITING
-from lib import blocklist, quota, tenancy
+from lib import blocklist, client_ip, quota, tenancy
 from lib.acuity import checkin_esi, current_esi, disposition_after_vitals
 from lib.auth import audit, require_clinician
 from lib.fallbacks import GENERIC_PATIENT_EXPLANATION, comfort_cards
+from lib.limits import Body
 from services import care_routing, red_flags
 
 router = APIRouter()
@@ -92,6 +93,7 @@ def get_patient_detail(
         "prescriptions": storage.list_prescriptions(patient_id),
         "ehr_fhir_id": p.get("ehr_fhir_id") or None,
         "ehr_home": p.get("ehr_home") or None,
+        "ehr_mrn": p.get("ehr_mrn") or None,
         "clinical_scribe_note": p.get("clinical_scribe_note", ""),
         "differential": _maybe_json(p.get("differential")) or [],
         "workup_orders": _maybe_json(p.get("workup_orders")) or {
@@ -131,13 +133,7 @@ def get_patient_detail(
 
 def _public_identity(request):
     """Identity for the unauthenticated patient-facing routes in this module."""
-    source_ip = user_agent = None
-    if request is not None:
-        source_ip = request.headers.get(
-            "x-forwarded-for", request.client.host if request.client else None
-        )
-        user_agent = request.headers.get("user-agent")
-    return source_ip, user_agent, quota.identity_of(source_ip, user_agent)
+    return client_ip.caller(request)
 
 @router.get("/public-patients/{patient_id}")
 def get_public_patient(
@@ -191,7 +187,7 @@ def get_public_patient(
     }
 
 
-class ResolveBody(BaseModel):
+class ResolveBody(Body):
     model_config = ConfigDict(extra="forbid")
 
     clinician_name: str = Field(..., max_length=200)
@@ -216,13 +212,15 @@ def resolve_patient(
     if body is None:
         raise HTTPException(status_code=400, detail="clinician_name required")
     p = tenancy.require_patient(patient_id, hospital_id)
+    # Whoever is signed in, not whatever name the browser sent.
+    seen_by = caller.get("name") or body.clinician_name.strip()
     now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     short_ttl = int(_time.time()) + 30 * 60  # 30 minutes
     storage.update_patient(
         patient_id,
         {
             "status": STATUS_SEEN,
-            "seen_by": body.clinician_name.strip(),
+            "seen_by": seen_by,
             "seen_at": now,
             # DDB TTL — DynamoDB sweeps the row sometime in the next ~48 hours after
             # this timestamp passes. EHR write-back is the long-term retention path.
@@ -242,7 +240,7 @@ def resolve_patient(
                 "patient_id": patient_id,
                 "name": p.get("name", ""),
                 "esi_level": current_esi(p),
-                "seen_by": body.clinician_name.strip(),
+                "seen_by": seen_by,
             },
             "hospital": {"id": hospital_id},
         },
@@ -251,7 +249,7 @@ def resolve_patient(
     return {"success": True, "seen_at": now, "local_retention_until": short_ttl}
 
 
-class ChosenOrdersBody(BaseModel):
+class ChosenOrdersBody(Body):
     model_config = ConfigDict(extra="forbid")
 
     orders: list[str] = Field(..., max_length=80)

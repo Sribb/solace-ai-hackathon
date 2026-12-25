@@ -1,10 +1,7 @@
 """SMART App Launch v2 hardening primitives.
 
-Pure-stdlib helpers for the SMART-on-FHIR v2 OAuth flow, used by
-``routers/ehr_auth.py``. No new third-party dependency is introduced — the
-private_key_jwt signer is a pure-Python RSA PKCS#1 v1.5 / SHA-384 (RS384)
-implementation built on ``hashlib`` and ``pow()``, because the backend venv
-ships ``pyjwt`` but not ``cryptography``.
+Helpers for the SMART-on-FHIR v2 OAuth flow, used by ``routers/ehr_auth.py`` and
+``services/ehr_live.py``. Signing is done by ``cryptography`` through ``pyjwt``.
 
 What lives here:
   - PKCE: verifier + S256 challenge generation.
@@ -30,6 +27,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+import jwt
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt.algorithms import RSAAlgorithm
 
 log = logging.getLogger(__name__)
 
@@ -324,166 +326,31 @@ def normalize_scope_string(scope_string: str) -> str:
 
 
 # ----------------------------------------------------------------------------------
-# private_key_jwt — RS384 client assertion for confidential clients
-#
-# SMART Backend Services + confidential symmetric/asymmetric clients authenticate
-# to the token endpoint with a signed JWT instead of a client_secret. SMART
-# mandates RS384 or ES384. The backend venv has no `cryptography`, so we
-# implement RSA PKCS#1 v1.5 signing in pure Python: SHA-384 digest, DigestInfo
-# wrapper, EMSA-PKCS1-v1_5 padding, then m = pow(em_int, d, n).
+# private_key_jwt: proving to a record system that a request is really from Solace.
+# The request carries a short note signed with our private key (RS384, as SMART asks).
 # ----------------------------------------------------------------------------------
-
-# DER prefix for an RFC 8017 DigestInfo wrapping a SHA-384 digest.
-_SHA384_DIGESTINFO_PREFIX = bytes([
-    0x30, 0x41, 0x30, 0x0D, 0x06, 0x09, 0x60, 0x86,
-    0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02, 0x05,
-    0x00, 0x04, 0x30,
-])
 
 
 class PrivateKeyJwtError(Exception):
     """Raised when a private_key_jwt client assertion cannot be produced."""
 
 
-def _read_der_length(data: bytes, idx: int) -> tuple[int, int]:
-    """Read a DER length field. Returns ``(length, next_index)``."""
-    first = data[idx]
-    idx += 1
-    if first < 0x80:
-        return first, idx
-    num_bytes = first & 0x7F
-    length = int.from_bytes(data[idx:idx + num_bytes], "big")
-    return length, idx + num_bytes
-
-
-def _der_read_tlv(data: bytes, idx: int) -> tuple[int, bytes, int]:
-    """Read one DER TLV. Returns ``(tag, value_bytes, next_index)``."""
-    tag = data[idx]
-    length, idx = _read_der_length(data, idx + 1)
-    return tag, data[idx:idx + length], idx + length
-
-
-def _der_int(data: bytes, idx: int) -> tuple[int, int]:
-    """Read a DER INTEGER. Returns ``(value, next_index)``."""
-    tag, val, nxt = _der_read_tlv(data, idx)
-    if tag != 0x02:
-        raise PrivateKeyJwtError("expected DER INTEGER in RSA private key")
-    return int.from_bytes(val, "big"), nxt
-
-
-def _pem_to_der(pem: str) -> tuple[bytes, str]:
-    """Strip PEM armor. Returns ``(der_bytes, header_label)``.
-
-    ``header_label`` is the text inside ``-----BEGIN <label>-----``; callers use
-    it to tell PKCS#1 (``RSA PRIVATE KEY``) from PKCS#8 (``PRIVATE KEY``) and to
-    reject EC keys early.
-    """
-    lines = [ln.strip() for ln in pem.strip().splitlines()]
-    label = ""
-    body: list[str] = []
-    in_body = False
-    for ln in lines:
-        if ln.startswith("-----BEGIN "):
-            label = ln[len("-----BEGIN "):].rstrip("-").strip()
-            in_body = True
-            continue
-        if ln.startswith("-----END "):
-            break
-        if in_body:
-            body.append(ln)
-    if not body:
-        raise PrivateKeyJwtError("no PEM body found in private key")
-    return base64.b64decode("".join(body)), label
-
-
-def _parse_rsa_key(pem: str) -> tuple[int, int, int]:
-    """Parse an RSA private key PEM. Returns ``(n, e, d)``.
-
-    Supports PKCS#1 (``RSA PRIVATE KEY``) and PKCS#8 (``PRIVATE KEY``). EC keys
-    (``EC PRIVATE KEY`` / PKCS#8 wrapping an EC key) are rejected with a clear
-    message — SMART also permits ES384, but ES384 needs elliptic-curve math we
-    do not implement without ``cryptography``.
-    """
-    der, label = _pem_to_der(pem)
-    upper = label.upper()
-    if "EC" in upper.split() or upper == "EC PRIVATE KEY":
-        raise PrivateKeyJwtError(
-            "EC private keys are not supported by the pure-Python signer. "
-            "SMART permits ES384, but Solace's signer implements RS384 only. "
-            "Register an RSA (2048-bit) key pair with the EHR instead."
-        )
-
-    # Unwrap PKCS#8 to reach the inner PKCS#1 RSAPrivateKey structure.
-    if upper == "PRIVATE KEY":
-        tag, outer, _ = _der_read_tlv(der, 0)
-        if tag != 0x30:
-            raise PrivateKeyJwtError("malformed PKCS#8 private key")
-        idx = 0
-        # version INTEGER
-        _, idx = _der_int(outer, idx)
-        # privateKeyAlgorithm SEQUENCE — inspect the OID to reject EC keys.
-        tag, algo, idx = _der_read_tlv(outer, idx)
-        if tag != 0x30:
-            raise PrivateKeyJwtError("malformed PKCS#8 algorithm identifier")
-        # OID 1.2.840.10045.2.1 is ecPublicKey — EC, unsupported.
-        ec_oid = bytes([0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01])
-        if ec_oid in algo:
-            raise PrivateKeyJwtError(
-                "PKCS#8 key wraps an EC key: unsupported. Use an RSA key (RS384)."
-            )
-        # privateKey OCTET STRING wraps the PKCS#1 RSAPrivateKey.
-        tag, inner, _ = _der_read_tlv(outer, idx)
-        if tag != 0x04:
-            raise PrivateKeyJwtError("malformed PKCS#8 privateKey octet string")
-        der = inner
-        label = "RSA PRIVATE KEY"
-
-    # PKCS#1 RSAPrivateKey ::= SEQUENCE { version, n, e, d, p, q, ... }
-    tag, seq, _ = _der_read_tlv(der, 0)
-    if tag != 0x30:
-        raise PrivateKeyJwtError("malformed RSA private key (expected SEQUENCE)")
-    idx = 0
-    _, idx = _der_int(seq, idx)        # version
-    n, idx = _der_int(seq, idx)        # modulus
-    e, idx = _der_int(seq, idx)        # publicExponent
-    d, idx = _der_int(seq, idx)        # privateExponent
-    if n <= 0 or d <= 0:
-        raise PrivateKeyJwtError("RSA private key missing modulus/exponent")
-    return n, e, d
-
-
-def _parse_rsa_private_key(pem: str) -> tuple[int, int]:
-    n, _, d = _parse_rsa_key(pem)
-    return n, d
+def _rsa_key(pem: str) -> rsa.RSAPrivateKey:
+    try:
+        key = serialization.load_pem_private_key(pem.strip().encode(), password=None)
+    except (ValueError, TypeError, UnsupportedAlgorithm) as e:
+        raise PrivateKeyJwtError("the signing key can't be read") from e
+    if not isinstance(key, rsa.RSAPrivateKey):
+        raise PrivateKeyJwtError("the signing key must be RSA: EC keys are not supported (RS384 only)")
+    if key.key_size < 2048:
+        raise PrivateKeyJwtError("the signing key is too small: use RSA with at least 2048 bits")
+    return key
 
 
 def public_jwk(pem: str, kid: str | None = None) -> dict[str, str]:
     """The public half of a signing key, in the form a record system reads it."""
-    n, e, _ = _parse_rsa_key(pem)
-
-    def b64(value: int) -> str:
-        return b64url_encode(value.to_bytes((value.bit_length() + 7) // 8, "big"))
-
-    return {"kty": "RSA", "use": "sig", "alg": "RS384", "kid": kid or "solace", "n": b64(n), "e": b64(e)}
-
-
-def _rsa_sign_rs384(message: bytes, n: int, d: int) -> bytes:
-    """RSA PKCS#1 v1.5 sign ``message`` with SHA-384. Returns the signature.
-
-    Implements EMSA-PKCS1-v1_5 (RFC 8017 §9.2) and RSASP1 (§5.2.1) using only
-    ``hashlib`` and ``pow()``.
-    """
-    k = (n.bit_length() + 7) // 8
-    digest = hashlib.sha384(message).digest()
-    t = _SHA384_DIGESTINFO_PREFIX + digest
-    if k < len(t) + 11:
-        raise PrivateKeyJwtError("RSA modulus too small for an RS384 signature")
-    # EM = 0x00 || 0x01 || PS (0xFF padding) || 0x00 || T
-    ps = b"\xff" * (k - len(t) - 3)
-    em = b"\x00\x01" + ps + b"\x00" + t
-    m_int = int.from_bytes(em, "big")
-    sig_int = pow(m_int, d, n)
-    return sig_int.to_bytes(k, "big")
+    public = json.loads(RSAAlgorithm.to_jwk(_rsa_key(pem).public_key()))
+    return {"kty": "RSA", "use": "sig", "alg": "RS384", "kid": kid or "solace", "n": public["n"], "e": public["e"]}
 
 
 def build_client_assertion(
@@ -513,10 +380,8 @@ def build_client_assertion(
         raise PrivateKeyJwtError(
             "client_id, token_endpoint and private_key_pem are all required"
         )
-    n, d = _parse_rsa_private_key(private_key_pem)
-
+    key = _rsa_key(private_key_pem)
     now = int(time.time())
-    header: dict[str, Any] = {"alg": "RS384", "typ": "JWT", "kid": kid or "solace"}
     claims = {
         "iss": client_id,
         "sub": client_id,
@@ -525,13 +390,7 @@ def build_client_assertion(
         "iat": now,
         "exp": now + max(1, int(lifetime_seconds)),
     }
-    signing_input = (
-        b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
-        + "."
-        + b64url_encode(json.dumps(claims, separators=(",", ":")).encode("utf-8"))
-    )
-    signature = _rsa_sign_rs384(signing_input.encode("ascii"), n, d)
-    return signing_input + "." + b64url_encode(signature)
+    return jwt.encode(claims, key, algorithm="RS384", headers={"kid": kid or "solace"})
 
 
 # Standard OAuth client-assertion type for JWT-bearer client authentication.

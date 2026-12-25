@@ -20,6 +20,18 @@
       ]
     },
     {
+      "Sid": "NobodyUnlocksTheAuditLog",
+      "Effect": "Deny",
+      "Action": [
+        "s3:BypassGovernanceRetention",
+        "s3:PutBucketObjectLockConfiguration"
+      ],
+      "Resource": [
+        "arn:aws:s3:::solace-*",
+        "arn:aws:s3:::solace-*/*"
+      ]
+    },
+    {
       "Sid": "S3ListAll",
       "Effect": "Allow",
       "Action": "s3:ListAllMyBuckets",

@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import json
 import logging
+import secrets
 import time
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any
 
 from lib.config import settings
 
@@ -49,6 +49,9 @@ class Session:
     exp: int
     # Which hospital record sign-in goes with this session. The tokens stay on the server.
     ehr_sid: str = ""
+    # This sign-in's own id and start, so it can be ended early (lib/sessions.py).
+    sid: str = ""
+    iat: int = 0
 
 
 class AuthError(Exception):
@@ -338,8 +341,11 @@ def issue_token(clinician: dict, *, until: int | None = None) -> tuple[str, Sess
         hospital_id=clinician["hospital_id"],
         exp=min(now + ACCESS_TTL_SECONDS, until or now + ACCESS_TTL_SECONDS),
         ehr_sid=str(clinician.get("ehr_sid") or ""),
+        sid=secrets.token_urlsafe(16),
+        iat=now,
     )
     claims = {
+        "sid": sess.sid,
         "sub": sess.clinician_id,
         "name": sess.name,
         "role": sess.role,
@@ -356,7 +362,7 @@ def issue_token(clinician: dict, *, until: int | None = None) -> tuple[str, Sess
 def verify_token(token: str) -> Session:
     import jwt  # noqa: PLC0415
 
-    secret = _auth_secret()
+    key = _auth_secret()["JWT_SIGNING_KEY"]
     try:
         # Algorithm allowlist is the fixed JWT_ALGORITHMS constant — never the
         # secret payload, never the token header. This blocks "alg":"none" and
@@ -366,7 +372,7 @@ def verify_token(token: str) -> Session:
         # they naturally expire — no mass 401 on deploy.
         claims = jwt.decode(
             token,
-            secret["JWT_SIGNING_KEY"],
+            key,
             algorithms=JWT_ALGORITHMS,
             options={"require": ["exp"], "verify_exp": True},
         )
@@ -384,6 +390,8 @@ def verify_token(token: str) -> Session:
             hospital_id=claims["hid"],
             exp=claims["exp"],
             ehr_sid=str(claims.get("ehr") or ""),
+            sid=str(claims.get("sid") or ""),
+            iat=int(claims.get("iat") or 0),
         )
     except KeyError as e:
         raise AuthError(f"token missing required claim: {e}") from e

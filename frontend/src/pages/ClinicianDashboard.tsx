@@ -33,7 +33,8 @@ export default function ClinicianDashboard() {
   const { publicDemo } = getRuntimeConfig();
   const [status, setStatus] = useState<"waiting" | "all">("waiting");
   // First-run admin setup wizard, gated by the workspace's onboarded flag.
-  const [showOnboarding, setShowOnboarding] = useState(false);
+  // Null until the server says whether this workspace is set up.
+  const [showOnboarding, setShowOnboarding] = useState<boolean | null>(null);
   const [arrivals, setArrivals] = useState<string[]>([]);
   const seenIdsRef = useRef<Set<string>>(new Set());
 
@@ -80,7 +81,7 @@ export default function ClinicianDashboard() {
   // Admins of a real (non-demo) workspace see the setup wizard until they
   // complete it. Non-admins and the demo workspace never see it.
   useEffect(() => {
-    if (isDemo || session?.role !== "admin") return;
+    if (isDemo || session?.role !== "admin") return setShowOnboarding(false);
     getOnboarding(hospitalId)
       .then((s) => setShowOnboarding(!s.onboarded))
       .catch(() => setShowOnboarding(false));
@@ -103,7 +104,7 @@ export default function ClinicianDashboard() {
     <div className="glow relative min-h-full">
       <TourLauncher
         tourId="clinician-dashboard-v1"
-        autoStart={!heldFor(hospitalId)} // one question at a time: that one is waiting on them
+        autoStart={showOnboarding === false && !heldFor(hospitalId)} // one thing at a time: those are waiting on them
         subjectId={session?.clinician_id}
         buttonPosition="bottom-right"
         buttonClassName="max-lg:!absolute max-lg:!bottom-auto max-lg:!right-3 max-lg:!top-5 max-lg:!bg-transparent max-lg:!shadow-none lg:!bottom-6 lg:!right-6"

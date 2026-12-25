@@ -16,10 +16,11 @@ import { Logo } from "../components/ui/Logo";
 import { ProgressDots } from "../components/ui/ProgressDots";
 import { recordingName, useAudioRecorder } from "../hooks/useAudioRecorder";
 import { usePageLanguage } from "../hooks/usePageLanguage";
-import { identityLookup, postIntake, postTranscribe, startIntake, type IdentityLookupResult } from "../lib/api";
+import { postIntake, postTranscribe, startIntake, type IdentityLookupResult } from "../lib/api";
 import { checkInError, checkInForm, failure, type FollowupAnswer } from "../lib/intake-form";
 import { t, type LangCode } from "../lib/i18n";
 import { getRuntimeConfig } from "../lib/runtime-config";
+import { forgetVisit, rememberVisit } from "../lib/last-visit";
 import type { FollowupQuestion, InsuranceFields, MedicalInfo } from "../types";
 
 type Step = "language" | "id-scan" | "welcome" | "medical" | "insurance" | "record" | "followups" | "submitting";
@@ -73,52 +74,20 @@ export default function PatientIntake() {
   const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
   const [consentGranted, setConsentGranted] = useState(false);
 
-  // A record found from their ID or insurance card. A note stays up on the later steps
-  // so they know where the filled-in answers came from.
-  const [ehrMatched, setEhrMatched] = useState<IdentityLookupResult | null>(null);
-  const ehrAttemptedInsuranceRef = useRef(false);
+  // The hospital's record of them, found from their ID. A note stays up on the later
+  // steps so they know where the filled-in answers came from.
+  const [known, setKnown] = useState<{ name: string; filledIn: boolean } | null>(null);
 
-  const applyEhrMatch = (result: IdentityLookupResult) => {
-    if (!result.matched || !result.prefill) return;
-    setMedical((cur) => ({
-      ...cur,
-      age: result.prefill?.age ?? cur.age,
-      sex: result.prefill?.sex ?? cur.sex,
-      allergies: result.prefill?.allergies ?? cur.allergies,
-      medications: result.prefill?.medications ?? cur.medications,
-      conditions: result.prefill?.conditions ?? cur.conditions,
-    }));
-    if (result.ehr_record?.name && !name) {
-      setName(result.ehr_record.name.split(" ")[0]);
-    }
-    setEhrMatched(result);
+  const takeRecord = (firstName: string, result: IdentityLookupResult) => {
+    if (result.prefill) setMedical((cur) => ({ ...cur, ...result.prefill }));
+    setName((cur) => cur || firstName);
+    setKnown({ name: firstName, filledIn: !!result.prefill });
   };
-
-  // No match from their ID? The member number on the insurance card is the next best thing.
-  useEffect(() => {
-    if (ehrMatched || ehrAttemptedInsuranceRef.current) return;
-    const memberId = (insurance?.member_id || "").trim();
-    if (!memberId) return;
-    ehrAttemptedInsuranceRef.current = true;
-    identityLookup(hospitalId, {
-      first_name: "",
-      last_name: "",
-      dob: "",
-      insurance_member_id: memberId,
-      insurance_provider: insurance?.provider || "",
-    })
-      .then((r) => {
-        if (r.matched) applyEhrMatch(r);
-      })
-      .catch(() => {
-        // They can still type it in themselves.
-      });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [insurance?.member_id, ehrMatched, hospitalId]);
 
   usePageLanguage(preferredLanguage);
 
   useEffect(() => {
+    forgetVisit(); // the last person's, if this is a shared tablet
     startIntake(hospitalId)
       .then((r) => setIntakeToken(r.token))
       .catch(() => {
@@ -220,7 +189,7 @@ export default function PatientIntake() {
       language: preferredLanguage,
       consent: consentGranted,
       key: idempotencyKeyRef.current,
-      record: ehrMatched,
+      useRecord: known !== null,
     };
     try {
       let result;
@@ -234,7 +203,7 @@ export default function PatientIntake() {
         setIntakeToken(fresh.token);
         result = await postIntake(hospitalId, await checkInForm(checkIn, transcriptText, followupAnswers, fresh.token));
       }
-      sessionStorage.setItem(`intake:${result.patient_id}`, JSON.stringify(result));
+      rememberVisit(result);
       navigate(`/${hospitalId}/result/${result.patient_id}`);
     } catch (e) {
       setError(checkInError(e, preferredLanguage));
@@ -268,8 +237,9 @@ export default function PatientIntake() {
           hospitalId={hospitalId}
           language={preferredLanguage}
           onSkip={() => setStep("welcome")}
-          onMatched={(result: IdentityLookupResult) => {
-            applyEhrMatch(result);
+          intakeToken={intakeToken}
+          onMatched={(firstName, result) => {
+            takeRecord(firstName, result);
             setStep("welcome");
           }}
         />
@@ -301,7 +271,7 @@ export default function PatientIntake() {
         )}
       </header>
 
-      {ehrMatched?.matched && step !== "submitting" && <RecordMatched name={ehrMatched.ehr_record?.name} />}
+      {known && step !== "submitting" && <RecordMatched {...known} />}
 
       <main className="mx-auto flex w-full max-w-xl flex-1 flex-col gap-6 px-5 pb-8 pt-6">
         <div key={step} className="flex animate-rise flex-col gap-6">

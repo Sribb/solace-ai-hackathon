@@ -5,10 +5,11 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Path, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from db import storage
-from lib import blocklist, quota
+from lib import blocklist, client_ip, quota
+from lib.limits import Body
 from services import scheduling, sms
 
 log = logging.getLogger(__name__)
@@ -18,13 +19,8 @@ router = APIRouter()
 
 def _identity(request: Request | None) -> tuple[str | None, str]:
     """Caller identity for the unauthenticated appointment routes."""
-    source_ip = user_agent = None
-    if request is not None:
-        source_ip = request.headers.get(
-            "x-forwarded-for", request.client.host if request.client else None
-        )
-        user_agent = request.headers.get("user-agent")
-    return source_ip, quota.identity_of(source_ip, user_agent)
+    source_ip, _, identity = client_ip.caller(request)
+    return source_ip, identity
 
 
 def _for_patient(appt: dict[str, Any]) -> dict[str, Any]:
@@ -52,7 +48,7 @@ def availability(
     }
 
 
-class BookBody(BaseModel):
+class BookBody(Body):
     slot_iso: str = Field(..., max_length=40)
     patient_name: str = Field(..., max_length=120)
     patient_phone: str = Field(..., max_length=40)
@@ -70,14 +66,9 @@ def book(
     if not storage.get_hospital(hospital_id):
         raise HTTPException(status_code=404, detail="hospital not found")
 
-    src_ip = (
-        request.headers.get("x-forwarded-for", request.client.host if request and request.client else None)
-        if request else None
-    )
-    ua = request.headers.get("user-agent") if request else None
-    identity = quota.identity_of(src_ip, ua)
+    src_ip, identity = _identity(request)
     blocklist.enforce(identity, source_ip=src_ip)
-    quota.check_and_consume(identity, "intake.start", source_ip=src_ip)
+    quota.check_and_consume(identity, "appointments.book", source_ip=src_ip)
 
     # Slot has to still be open. Cheap check — re-fetch availability set.
     open_isos = {s.iso for s in scheduling.open_slots(hospital_id=hospital_id, days=14)}
@@ -137,8 +128,8 @@ def lookup(
     return _for_patient(appt)
 
 
-class CancelBody(BaseModel):
-    confirmation_code: str
+class CancelBody(Body):
+    confirmation_code: str = Field(..., max_length=32)
 
 
 @router.post("/appointments/cancel")

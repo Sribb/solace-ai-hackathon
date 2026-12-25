@@ -225,8 +225,12 @@ export type EHRRecord = {
   }[];
 };
 
+/** Allergies that only the hospital's record has, and ones only the patient told us about. */
+export type AllergyGaps = { not_said: string[]; not_in_record: string[] };
+
 export type EHRLookupResult = {
   record: EHRRecord | null;
+  allergies_to_ask_about?: AllergyGaps | null;
   reason?: string;
   match_method?: string;
 };
@@ -248,18 +252,40 @@ export async function startIntake(
   return data;
 }
 
-export async function loginClinician(
-  hospitalId: string,
-  clinicianName: string,
-  pin: string
-): Promise<{
+export type SignedIn = {
   token: string;
   clinician_id: string;
   name: string;
   role: string;
   hospital_id: string;
   expires_at: number;
-}> {
+};
+
+/** The first step worked, and the server wants a code from their phone before it lets them in. */
+export type SecondStep = {
+  needs: "code" | "setup";
+  ticket: string;
+  /** Setting up only: the key to type in, and the same key as a square code (rows of 1 and 0). */
+  key?: string;
+  qr?: string[];
+};
+
+export const needsSecondStep = (r: SignedIn | SecondStep): r is SecondStep => "needs" in r;
+
+export async function finishSignIn(
+  hospitalId: string,
+  ticket: string,
+  code: string,
+): Promise<SignedIn & { recovery_codes?: string[] }> {
+  const { data } = await api.post(`/api/${hospitalId}/auth/second-step`, { ticket, code });
+  return data;
+}
+
+export async function loginClinician(
+  hospitalId: string,
+  clinicianName: string,
+  pin: string
+): Promise<SignedIn | SecondStep> {
   const { data } = await api.post(`/api/${hospitalId}/auth/login`, {
     clinician_name: clinicianName,
     pin,
@@ -282,14 +308,7 @@ export async function requestMagicLink(
 export async function verifyMagicLink(
   hospitalId: string,
   token: string,
-): Promise<{
-  token: string;
-  clinician_id: string;
-  name: string;
-  role: string;
-  hospital_id: string;
-  expires_at: number;
-}> {
+): Promise<SignedIn | SecondStep> {
   const { data } = await api.post(`/api/${hospitalId}/auth/magic/verify`, { token });
   return data;
 }
@@ -351,57 +370,33 @@ export type IdFields = {
   sex: string;
 };
 
+/** Only ever called after the patient agrees to have the photo read. */
 export async function scanID(
   hospitalId: string,
   imageFile: File
 ): Promise<{ success: boolean; fields?: IdFields; error?: string }> {
   const form = new FormData();
   form.append("image_file", imageFile);
+  form.append("consent_granted", "true");
   const { data } = await api.post(`/api/${hospitalId}/scan-id`, form, {
     headers: { "Content-Type": "multipart/form-data" },
   });
   return data;
 }
 
+/** Whether the hospital knows this person. Their history comes only with the right phone digits. */
 export type IdentityLookupResult = {
   matched: boolean;
-  match_method?: "name+dob" | "name_only" | "fhir_demographics" | "fhir_member_id";
-  reason?: string;
-  ehr_record?: {
-    name: string;
-    mrn: string;
-    dob: string;
-    sex: string;
-    fhir_id?: string;
-    allergies?: string[];
-    medications?: string[];
-    conditions?: string[];
-    insurance?: string;
-    primary_care_provider?: string;
-    source?: string;
-    prior_visits?: { date: string; type: string; chief_complaint: string; disposition: string }[];
-  };
-  prefill?: {
-    age: number | null;
-    sex: "male" | "female" | "other" | null;
-    allergies: string[];
-    medications: string[];
-    conditions: string[];
-    insurance_hint: string;
-    emergency_contact: string;
-    primary_care_provider: string;
-    prior_visits_count: number;
-  };
+  can_show_history?: boolean;
+  prefill?: Pick<MedicalInfo, "age" | "sex" | "allergies" | "medications" | "conditions"> | null;
 };
 
 export type IdentityLookupBody = {
-  first_name?: string;
-  last_name?: string;
-  dob?: string;
-  license_number?: string;
-  issuing_state?: string;
-  insurance_member_id?: string;
-  insurance_provider?: string;
+  intake_token: string;
+  first_name: string;
+  last_name: string;
+  dob: string;
+  phone_last4?: string;
 };
 
 export async function identityLookup(
@@ -569,6 +564,16 @@ export async function inviteTeammate(
 export async function listCareTeam(hospitalId: string): Promise<{ members: CareTeamMember[]; count: number }> {
   const { data } = await api.get(`/api/${hospitalId}/care-team`);
   return data;
+}
+
+/** For a lost phone. They're signed out, and connect a new phone at their next sign-in. */
+export async function resetSecondStep(hospitalId: string, clinicianId: string): Promise<void> {
+  await api.post(`/api/${hospitalId}/care-team/${clinicianId}/reset-second-step`);
+}
+
+/** For someone who left. They're signed out everywhere and can't sign in again. */
+export async function removeTeammate(hospitalId: string, clinicianId: string): Promise<void> {
+  await api.delete(`/api/${hospitalId}/care-team/${clinicianId}`);
 }
 
 export async function listAccessRequests(hospitalId: string): Promise<{ requests: AccessRequest[] }> {

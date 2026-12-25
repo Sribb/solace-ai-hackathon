@@ -4,6 +4,11 @@ API Gateway throttles by raw IP, which proxies and botnets defeat. This adds a
 second layer keyed on a stable "identity" derived from IP + User-Agent, and
 tracks BOTH request count AND cost units (e.g. audio seconds).
 
+An identity has two halves, ``network.device``. The browser string is the caller's
+own text, so a limit on the device alone could be reset by changing it. Each
+action is therefore also counted for the whole network, at NETWORK_FACTOR times
+the device limit: high enough for a waiting room on one Wi-Fi, and still a limit.
+
 Buckets are hourly, hashed into DDB `solace-quotas`. Atomic counter increments
 (`ADD #c :units`) are strongly consistent — no race between parallel requests.
 """
@@ -11,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import logging
 import threading
 import time
@@ -26,6 +32,7 @@ log = logging.getLogger(__name__)
 TABLE = "solace-quotas"
 BUCKET_SECONDS = 3600  # 1-hour buckets
 TTL_GRACE = 300        # keep buckets 5 min after window closes for audit trail
+NETWORK_FACTOR = 5     # everyone behind one address, against one browser
 
 
 @dataclass(frozen=True)
@@ -42,6 +49,11 @@ LIMITS: dict[str, Limit] = {
     "transcribe":        Limit("transcribe", per_hour=2000),
     "scan_insurance":    Limit("scan_insurance", per_hour=500),
     "audio.seconds":     Limit("audio.seconds", per_hour=120000),
+    # Booking needs no sign-in and sends a text, so it is kept tight on both ends:
+    # how many one device can book, and how many texts one phone can be sent.
+    "appointments.book": Limit("appointments.book", per_hour=20),
+    "sms.to_number":     Limit("sms.to_number", per_hour=6),
+    "cds.hooks":         Limit("cds.hooks", per_hour=600),
     "voice_simulator":   Limit("voice_simulator", per_hour=200),
     "pain_flag":         Limit("pain_flag", per_hour=30),
     # Auth + identity endpoints. Login is per-IP; hospital NAT can put a few
@@ -51,12 +63,15 @@ LIMITS: dict[str, Limit] = {
     # Passwordless magic-link. Request is the email-send surface (tighter, to
     # blunt mailbox-bombing one address); verify is the token-redeem surface.
     "auth.magic_request": Limit("auth.magic_request", per_hour=30),
+    "auth.second_step":   Limit("auth.second_step", per_hour=60),
     "auth.magic_verify":  Limit("auth.magic_verify", per_hour=60),
     # Signing in through a hospital record system. The search runs as someone types.
     "ehr.places":        Limit("ehr.places", per_hour=900),
     "ehr.start":         Limit("ehr.start", per_hour=60),
     "ehr.finish":        Limit("ehr.finish", per_hour=60),
     "identity.lookup":   Limit("identity.lookup", per_hour=120),
+    # Tries at one check-in: enough for a typing mistake, not for guessing.
+    "identity.per_pass": Limit("identity.per_pass", per_hour=6),
     # Workspace provisioning — unauthenticated onboarding. Tight ceiling
     # blunts slug-squatting / table-flooding while leaving room for a sales
     # team spinning up a handful of demos from one office IP.
@@ -121,14 +136,38 @@ def _table():
     return boto3.resource("dynamodb", region_name=settings.aws_region).Table(TABLE)
 
 
+def _network(ip: str) -> str:
+    """The address, or the /64 for IPv6, where one household holds billions of them."""
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if address.version == 6:
+        return str(ipaddress.ip_network((address, 64), strict=False))
+    return ip
+
+
 def identity_of(source_ip: str | None, user_agent: str | None) -> str:
-    """Stable 24-char identity hash from IP + UA. Reuses the clinician-auth HMAC key."""
+    """Stable ``network.device`` hash. Reuses the clinician-auth HMAC key.
+
+    ``source_ip`` must come from lib/client_ip.py. A raw forwarding header is the
+    caller's own text.
+    """
     from lib.intake_nonce import _hmac_key  # noqa: PLC0415 — shared salt
 
-    ip = (source_ip or "unknown").split(",")[0].strip()
+    ip = (source_ip or "unknown").strip()
     ua = (user_agent or "unknown").strip()[:256]
-    combined = f"{ip}|{ua}".encode()
-    return hmac.new(_hmac_key(), combined, hashlib.sha256).hexdigest()[:24]
+
+    def short(text: str) -> str:
+        return hmac.new(_hmac_key(), text.encode(), hashlib.sha256).hexdigest()[:16]
+
+    return f"{short(_network(ip))}.{short(f'{ip}|{ua}')}"
+
+
+def network_of(identity: str) -> str | None:
+    """The half of an identity that changing browsers does not change."""
+    network, dot, _ = identity.partition(".")
+    return network if dot else None
 
 
 def _bucket_key(identity: str, action: str, now: int) -> str:
@@ -154,8 +193,23 @@ def check_and_consume(
 
     now = int(time.time())
     bucket_end = ((now // BUCKET_SECONDS) + 1) * BUCKET_SECONDS
-    key = _bucket_key(identity, action, now)
+    counted = [(identity, limit.per_hour)]
+    if network := network_of(identity):
+        counted.append((network, limit.per_hour * NETWORK_FACTOR))
+    for who, cap in counted:
+        new_count = _add(_bucket_key(who, action, now), who, action, units, bucket_end)
+        _enforce(action, cap, who, new_count, units, bucket_end, now, source_ip)
 
+
+def within(identity: str, action: str) -> bool:
+    """Count one more, and say whether that is still allowed. Never raises."""
+    now = int(time.time())
+    bucket_end = ((now // BUCKET_SECONDS) + 1) * BUCKET_SECONDS
+    return _add(_bucket_key(identity, action, now), identity, action, 1, bucket_end) <= LIMITS[action].per_hour
+
+
+def _add(key: str, identity: str, action: str, units: int, bucket_end: int) -> int:
+    """Add to one hourly counter and return the new total."""
     if not _use_dynamo():
         # No DynamoDB in local mode. This function previously called boto3
         # unconditionally, which had two consequences nobody had looked at:
@@ -164,10 +218,7 @@ def check_and_consume(
         # without permission for that table the except below swallowed the
         # AccessDenied and returned — so rate limiting was silently off while
         # every test that did not assert on it still passed.
-        new_count = _local_add(key, units)
-        _enforce(action, limit, identity, new_count, units, bucket_end, now, source_ip)
-        return
-
+        return _local_add(key, units)
     try:
         resp = _table().update_item(
             Key={"bucket_key": key},
@@ -182,21 +233,21 @@ def check_and_consume(
             ReturnValues="UPDATED_NEW",
         )
     except Exception as e:  # noqa: BLE001
-        log.warning("quota update failed, failing-open: %s", e)
-        return  # fail-open so infra blips don't break real patients
+        # An outage must not stop real patients, and must not switch the limit
+        # off either. This copy of the server keeps counting on its own.
+        log.warning("quota update failed, counting in this process: %s", e)
+        return _local_add(key, units)
+    return int(resp["Attributes"]["count"])
 
-    new_count = int(resp["Attributes"]["count"])
-    _enforce(action, limit, identity, new_count, units, bucket_end, now, source_ip)
 
-
-def _enforce(action, limit, identity, new_count, units, bucket_end, now, source_ip) -> None:
+def _enforce(action, cap, identity, new_count, units, bucket_end, now, source_ip) -> None:
     """Audit and raise 429 once a counter is over its hourly cap.
 
     Shared by the DynamoDB and local paths so the two cannot drift — the
     behaviour a test observes locally is the behaviour a patient gets in
     production.
     """
-    if new_count <= limit.per_hour:
+    if new_count <= cap:
         return
     _audit.record(
         clinician_id=None, clinician_name=None,
@@ -205,7 +256,7 @@ def _enforce(action, limit, identity, new_count, units, bucket_end, now, source_
         extra={
             "identity": identity,
             "current": new_count,
-            "limit_per_hour": limit.per_hour,
+            "limit_per_hour": cap,
             "units_added": units,
         },
     )
@@ -213,7 +264,7 @@ def _enforce(action, limit, identity, new_count, units, bucket_end, now, source_
     raise HTTPException(
         status_code=429,
         detail=(
-            f"rate limit: {action} capped at {limit.per_hour}/hour: "
+            f"rate limit: {action} capped at {cap}/hour: "
             f"retry in {wait_seconds}s"
         ),
         headers={"Retry-After": str(wait_seconds)},

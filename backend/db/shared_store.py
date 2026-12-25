@@ -1,5 +1,10 @@
-"""Key-value records for the modes that have no DynamoDB (local and hosted).
+"""Key-value records that every running copy of the server can see.
 
+aws     DynamoDB, in the `solace-records` table (scripts/setup_aws.py makes it).
+        Messages, results to follow up and scribe sessions used to stay in the
+        memory of whichever copy took them, so the next one couldn't find them.
+        If the table is missing this raises. Losing a patient's message quietly
+        would be worse.
 local   Records live in this process. Restarting the server clears them.
 hosted  Vercel may run several copies of the function and may stop any of them
         between two requests, so a check-in written by one copy has to be
@@ -39,6 +44,7 @@ DEFAULT_TTL_SECONDS = 24 * 3600
 # another project's keys away from ours.
 _NAMESPACE = "solace-hosted-v2"
 _MAX_PER_WRITER = 200
+TABLE = "solace-records"
 
 _WRITER = uuid.uuid4().hex[:12]  # this process
 # full key -> {"at": written, "until": expires, "value": anything, or absent once deleted}
@@ -62,6 +68,16 @@ def _cache(*, strict: bool = False):
     return RuntimeCache(namespace=_NAMESPACE, strict=strict)
 
 
+def _aws() -> bool:
+    return settings.solace_mode == "aws"
+
+
+def _table():
+    import boto3  # noqa: PLC0415
+
+    return boto3.resource("dynamodb", region_name=settings.aws_region).Table(TABLE)
+
+
 def _write(full: str, entry: dict[str, Any]) -> None:
     body = json.dumps(entry, default=str)
     with _lock:
@@ -74,11 +90,20 @@ def _write(full: str, entry: dict[str, Any]) -> None:
 def put(kind: str, key: str, record: Any, *, ttl: int = DEFAULT_TTL_SECONDS) -> None:
     """Write one record. The caller's object is copied, never kept."""
     now = time.time()
+    if _aws():
+        _table().put_item(Item={
+            "pk": f"{kind}:{key}", "sk": "-", "body": json.dumps(record, default=str), "until": int(now + ttl),
+        })
+        return
     _write(f"{kind}:{key}", {"at": now, "until": now + ttl, "value": record})
 
 
 def get(kind: str, key: str) -> Any | None:
     """Read one record: the newer of the shared copy and this process's own."""
+    if _aws():
+        row = _table().get_item(Key={"pk": f"{kind}:{key}", "sk": "-"}, ConsistentRead=True).get("Item")
+        # DynamoDB can take days to clear an expired row, so check the clock as well.
+        return json.loads(row["body"]) if row and int(row["until"]) >= time.time() else None
     full = f"{kind}:{key}"
     with _lock:
         newest = _memory.get(full)
@@ -94,6 +119,9 @@ def get(kind: str, key: str) -> Any | None:
 
 
 def delete(kind: str, key: str, *, ttl: int = DEFAULT_TTL_SECONDS) -> None:
+    if _aws():
+        _table().delete_item(Key={"pk": f"{kind}:{key}", "sk": "-"})
+        return
     now = time.time()
     _write(f"{kind}:{key}", {"at": now, "until": now + ttl})
 
@@ -120,6 +148,12 @@ def _writers(kind: str, group: str) -> list[str]:
 
 def add_to_group(kind: str, group: str, key: str, *, ttl: int = DEFAULT_TTL_SECONDS) -> None:
     """Remember that `key` belongs to `group`."""
+    if _aws():
+        # In millionths of a second: DynamoDB has no plain decimals.
+        _table().put_item(Item={
+            "pk": f"{kind}@{group}", "sk": key, "at": int(time.time() * 1_000_000), "until": int(time.time() + ttl),
+        })
+        return
     with _lock:
         mine = f"{group}@{_WRITER}"
         rows = [r for r in (get(f"{kind}-members", mine) or []) if r[1] != key]
@@ -130,7 +164,24 @@ def add_to_group(kind: str, group: str, key: str, *, ttl: int = DEFAULT_TTL_SECO
             put(f"{kind}-writers", group, sorted([*names, _WRITER]), ttl=ttl)
 
 
+def _rows(kind: str, group: str) -> list[dict[str, Any]]:
+    """Every membership row of a group in DynamoDB, page after page."""
+    ask: dict[str, Any] = {
+        "KeyConditionExpression": "pk = :g", "ExpressionAttributeValues": {":g": f"{kind}@{group}"},
+        "ConsistentRead": True,
+    }
+    rows: list[dict[str, Any]] = []
+    while True:
+        page = _table().query(**ask)
+        rows += page.get("Items", [])
+        if not page.get("LastEvaluatedKey"):
+            return rows
+        ask["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+
 def _members(kind: str, group: str) -> list[str]:
+    if _aws():
+        return [r["sk"] for r in sorted(_rows(kind, group), key=lambda r: int(r["at"]))]
     rows = [r for w in _writers(kind, group) for r in get(f"{kind}-members", f"{group}@{w}") or []]
     return list(dict.fromkeys(key for _, key in sorted(rows)))
 
@@ -139,6 +190,10 @@ def delete_group(kind: str, group: str) -> None:
     """Drop every record in a group, and empty the group."""
     for key in _members(kind, group):
         delete(kind, key)
+        if _aws():
+            _table().delete_item(Key={"pk": f"{kind}@{group}", "sk": key})
+    if _aws():
+        return
     for writer in _writers(kind, group):
         put(f"{kind}-members", f"{group}@{writer}", [])
 
